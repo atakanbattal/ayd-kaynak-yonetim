@@ -45,6 +45,7 @@ import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { useToast } from '@/components/ui/use-toast';
 import { formatCurrency, openPrintWindow, cn } from '@/lib/utils';
 import { supabase } from '@/lib/customSupabaseClient';
+import { fetchAllImprovements } from '@/lib/fetchAllImprovements';
 import { format, startOfMonth, endOfMonth, subMonths, startOfYear, subYears, startOfDay, endOfDay } from 'date-fns';
 import { tr } from 'date-fns/locale';
 
@@ -116,7 +117,7 @@ const Dashboard = ({ user }) => {
 
       try {
         const [
-          improvementsRes,
+          improvements,
           scenariosRes,
           projectImprovementsRes,
           fixtureImprovementsRes,
@@ -132,7 +133,7 @@ const Dashboard = ({ user }) => {
           repairRecordsRes,
           employeesRes,
         ] = await Promise.all([
-          supabase.from('improvements').select('*, line:lines(name), type').eq('deleted', false),
+          fetchAllImprovements(options => supabase.from('improvements').select('id, impact', options).eq('deleted', false)),
           supabase.from('scenarios').select('summary, scope, scenario_date').eq('deleted', false),
           supabase.from('project_improvements').select('annual_impact, improvement_date, subject'),
           supabase.from('fixture_improvements').select('*'),
@@ -150,7 +151,6 @@ const Dashboard = ({ user }) => {
         ]);
 
         const responses = {
-          improvements: improvementsRes,
           scenarios: scenariosRes,
           projectImprovements: projectImprovementsRes,
           fixtureImprovements: fixtureImprovementsRes,
@@ -170,7 +170,6 @@ const Dashboard = ({ user }) => {
           }
         }
 
-        const improvements = improvementsRes.data || [];
         const scenarios = scenariosRes.data || [];
         const projectImprovements = projectImprovementsRes.data || [];
         const fixtureImprovements = fixtureImprovementsRes.data || [];
@@ -413,7 +412,7 @@ const Dashboard = ({ user }) => {
 
       // TÜM VERİLERİ PARALEL OLARAK ÇEK
       const [
-        improvementsRes,
+        improvements,
         scenariosRes,
         projectImprovementsRes,
         fixtureImprovementsRes,
@@ -435,7 +434,9 @@ const Dashboard = ({ user }) => {
         costItemsRes,
         fixturesRes
       ] = await Promise.all([
-        supabase.from('improvements').select('*, line:lines(name), robot:robots(name), responsible:employees(first_name, last_name), type').eq('deleted', false),
+        fetchAllImprovements(options => supabase.from('improvements')
+          .select('*, line:lines(name), robot:robots(name), responsible:employees(first_name, last_name)', options)
+          .eq('deleted', false)),
         supabase.from('scenarios').select('*, scope, line:lines(name), robot:robots(name)').eq('deleted', false),
         supabase.from('project_improvements').select('*'),
         supabase.from('fixture_improvements').select('*'),
@@ -459,7 +460,6 @@ const Dashboard = ({ user }) => {
       ]);
 
       // Verileri işle
-      const improvements = improvementsRes.data || [];
       const scenarios = scenariosRes.data || [];
       const projectImprovements = projectImprovementsRes.data || [];
       const fixtureImprovements = fixtureImprovementsRes.data || [];

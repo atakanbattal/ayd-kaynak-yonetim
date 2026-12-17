@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/components/ui/use-toast';
 import { supabase } from '@/lib/customSupabaseClient';
+import { fetchAllImprovements } from '@/lib/fetchAllImprovements';
 import { useAuth } from '@/contexts/SupabaseAuthContext';
 import { formatCurrency, cn, logAction, openPrintWindow } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subDays, startOfQuarter, endOfQuarter, parseISO, startOfDay, endOfDay, startOfYear, endOfYear } from 'date-fns';
@@ -237,19 +238,18 @@ const ContinuousImprovement = () => {
 
   const fetchData = useCallback(async () => {
     try {
-      const [improvementsData, linesData, robotsData, employeesData] = await Promise.all([
-        supabase.from('improvements').select('*').order('improvement_date', { ascending: false }),
+      const [allImprovements, linesData, robotsData, employeesData] = await Promise.all([
+        fetchAllImprovements(options => supabase.from('improvements').select('*', options)),
         supabase.from('lines').select('*').eq('deleted', false),
         supabase.from('robots').select('*').eq('deleted', false),
         supabase.from('employees').select('*').eq('is_active', true),
       ]);
 
-      if (improvementsData.error) throw improvementsData.error;
       if (linesData.error) throw linesData.error;
       if (robotsData.error) throw robotsData.error;
       if (employeesData.error) throw employeesData.error;
 
-      setImprovements(improvementsData.data);
+      setImprovements(allImprovements);
       setLines(linesData.data);
       setRobots(robotsData.data);
       setEmployees(employeesData.data);
@@ -756,19 +756,17 @@ const ContinuousImprovement = () => {
       const dateTo = filters.dateRange?.to ? format(endOfDay(filters.dateRange.to), 'yyyy-MM-dd') : format(endOfDay(new Date()), 'yyyy-MM-dd');
 
       // Tüm detaylı verileri çek
-      const [improvementsData, linesData, robotsData, employeesData] = await Promise.all([
-        supabase.from('improvements')
-          .select('*, line:lines(name), robot:robots(name), responsible:employees(first_name, last_name)')
+      const [allImprovements, linesData, robotsData, employeesData] = await Promise.all([
+        fetchAllImprovements(options => supabase.from('improvements')
+          .select('*, line:lines(name), robot:robots(name), responsible:employees(first_name, last_name)', options)
           .eq('deleted', false)
           .gte('improvement_date', dateFrom)
-          .lte('improvement_date', dateTo)
-          .order('improvement_date', { ascending: false }),
+          .lte('improvement_date', dateTo)),
         supabase.from('lines').select('*').eq('deleted', false),
         supabase.from('robots').select('*').eq('deleted', false),
         supabase.from('employees').select('*').eq('is_active', true)
       ]);
 
-      const allImprovements = improvementsData.data || [];
       const allLines = linesData.data || [];
       const allRobots = robotsData.data || [];
       const allEmployees = employeesData.data || [];
