@@ -684,7 +684,7 @@ const Dashboard = ({ user }) => {
           'Rapor Dönemi': `${format(reportDateRange.from, 'dd.MM.yyyy', { locale: tr })} - ${format(reportDateRange.to, 'dd.MM.yyyy', { locale: tr })}`,
           'Rapor Tarihi': format(today, 'dd.MM.yyyy HH:mm', { locale: tr }),
           'Hazırlayan': user?.user_metadata?.name || user?.email || 'Sistem',
-          'Kapsam': 'Görevlerde oluşturma tarihi esas alınır. Personel ve ana veri göstergeleri günceldir. Tamir oranının paydası aylık üretim girişleridir.',
+          'Kapsam': 'Görevlerde oluşturma tarihi esas alınır. Personel ve ana veri göstergeleri günceldir. Tamir oranında aylık üretim, eksikse hat toplamı kullanılır.',
           'Toplam Gün Sayısı': totalDays + ' gün'
         },
         kpiCards: [

@@ -20,7 +20,8 @@ import { Combobox } from '@/components/ui/combobox';
 import { ComposedChart, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
 import RepairAnalysis from '@/components/RepairAnalysis';
-import { repairAnalysis, repairSections, percent, monthEnd } from '@/lib/repairAnalysis';
+import { monthlyProduction, repairAnalysis, repairSections, percent, monthEnd } from '@/lib/repairAnalysis';
+import { productionDraft, productionChanges } from '@/lib/productionEntries';
 import WeldHistory from '@/components/WeldHistory';
 import { readAllRows } from '@/lib/readAllRows';
 
@@ -435,6 +436,8 @@ const ManualDataTracking = () => {
 
     // Hat bazlı üretim adetleri
     const [productionCounts, setProductionCounts] = useState([]);
+    const productionFor = useMemo(() => monthlyProduction(monthlyTotals, productionCounts), [monthlyTotals, productionCounts]);
+    const [savingCounts, setSavingCounts] = useState(false);
     const [showProductionCountsDialog, setShowProductionCountsDialog] = useState(false);
     const [prodCountsFormData, setProdCountsFormData] = useState({
         year: format(new Date(), 'yyyy'),
@@ -746,7 +749,7 @@ const ManualDataTracking = () => {
                             formatCurrency(row.manualCost),
                             formatCurrency(row.repairCost),
                             formatCurrency(row.totalCost),
-                            row.totalProduction > 0 ? row.totalProduction.toLocaleString('tr-TR') : 'Eksik / kısmi',
+                            row.totalProduction > 0 ? row.totalProduction.toLocaleString('tr-TR') + (row.fromLines ? ' (hatlar)' : '') : 'Eksik / kısmi',
                             row.totalProduction > 0 ? `%${row.manualRate.toFixed(2)}` : '-',
                             row.totalProduction > 0 ? `%${row.repairRate.toFixed(2)}` : '-',
                             row.employeeCount.toString()
@@ -1469,96 +1472,48 @@ const ManualDataTracking = () => {
         }
     };
 
-    // Hat bazlı üretim adetleri dialog aç
-    const openProductionCountsDialog = async () => {
-        const yearMonth = `${format(new Date(), 'yyyy')}-${format(new Date(), 'MM')}`;
-        try {
-            const { data: existing } = await supabase
-                .from('production_counts')
-                .select('*')
-                .eq('year_month', yearMonth);
-
-            const entries = lines.map(l => {
-                const found = (existing || []).find(e => e.line_id === l.id);
-                return { line_id: l.id, line_name: l.name, production_qty: found ? String(found.production_qty) : '' };
-            });
-
-            setProdCountsFormData({
-                year: format(new Date(), 'yyyy'),
-                month: format(new Date(), 'MM'),
-                entries
-            });
-            setShowProductionCountsDialog(true);
-        } catch (error) {
-            toast({ title: "Hata", description: error.message, variant: "destructive" });
-        }
+    const editLines = key => {
+        setProdCountsFormData(productionDraft(lines, productionCounts, key));
+        setShowProductionCountsDialog(true);
     };
 
-    // Hat bazlı üretim adetleri dialog (ay değişince)
-    const updateProductionCountsMonth = async (year, month) => {
-        const yearMonth = `${year}-${String(month).padStart(2, '0')}`;
-        try {
-            const { data: existing } = await supabase
-                .from('production_counts')
-                .select('*')
-                .eq('year_month', yearMonth);
-
-            const entries = lines.map(l => {
-                const found = (existing || []).find(e => e.line_id === l.id);
-                return { line_id: l.id, line_name: l.name, production_qty: found ? String(found.production_qty) : '' };
-            });
-
-            setProdCountsFormData(prev => ({ ...prev, year, month, entries }));
-        } catch (error) {
-            toast({ title: "Hata", description: error.message, variant: "destructive" });
-        }
-    };
-
-    // Hat bazlı üretim adetlerini kaydet
     const handleSaveProductionCounts = async () => {
+        if (savingCounts) return;
         try {
-            const yearMonth = `${prodCountsFormData.year}-${String(prodCountsFormData.month).padStart(2, '0')}`;
-            const entriesToSave = prodCountsFormData.entries
-                .filter(e => e.production_qty && Number(e.production_qty) > 0)
-                .map(e => ({
-                    year_month: yearMonth,
-                    line_id: e.line_id,
-                    production_qty: Number(e.production_qty),
-                    updated_at: new Date().toISOString()
-                }));
-
-            if (entriesToSave.length === 0) {
-                toast({ title: "Uyarı", description: "En az bir hat için üretim adedi girin.", variant: "destructive" });
+            const key = prodCountsFormData.year + '-' + prodCountsFormData.month;
+            const entries = prodCountsFormData.entries;
+            const changes = productionChanges(entries, key);
+            if (!changes.length) {
+                toast({ title: 'Değişen hat adedi yok' });
                 return;
             }
-
-            // Upsert - her hat için
-            for (const entry of entriesToSave) {
-                const { data: existing } = await supabase
-                    .from('production_counts')
-                    .select('id')
-                    .eq('year_month', entry.year_month)
-                    .eq('line_id', entry.line_id)
-                    .single();
-
-                if (existing) {
-                    await supabase
-                        .from('production_counts')
-                        .update({ production_qty: entry.production_qty, updated_at: entry.updated_at })
-                        .eq('id', existing.id);
-                } else {
-                    await supabase
-                        .from('production_counts')
-                        .insert(entry);
-                }
+            setSavingCounts(true);
+            const { data: latest, error: lookupError } = await supabase.from('production_counts')
+                .select('line_id,production_qty').eq('year_month', key);
+            if (lookupError) throw lookupError;
+            const current = new Map(latest.map(row => [row.line_id, Number(row.production_qty)]));
+            if (entries.some(row => (current.get(row.line_id) ?? 0) !== row.original)) {
+                await fetchData();
+                setShowProductionCountsDialog(false);
+                throw new Error('Hat adetleri başka bir oturumda değişti. Güncel değerleri inceleyip tekrar deneyin.');
             }
-
-            toast({ title: "Başarılı", description: `${yearMonth}: ${entriesToSave.length} hat için üretim adetleri kaydedildi.` });
-            logAction('SAVE_PRODUCTION_COUNTS', `${yearMonth}: ${entriesToSave.length} hat`, user);
+            // Tek veritabanı işlemi. Bir hat bile hata verirse hiçbir değişiklik kaydedilmez.
+            const updated_at = new Date().toISOString();
+            const { error } = await supabase.from('production_counts')
+                .upsert(changes.map(row => ({ ...row, updated_at })), { onConflict: 'year_month,line_id' });
+            if (error) throw error;
+            const details = changes.map(row => {
+                const entry = entries.find(e => e.line_id === row.line_id);
+                return entry.line_name + ' ' + entry.original + ' → ' + row.production_qty;
+            });
+            await logAction('SAVE_PRODUCTION_COUNTS', key + ' · ' + details.join(', '), user);
+            toast({ title: 'Hat üretimleri kaydedildi', description: key + ' · ' + changes.length + ' hat güncellendi.' });
             setShowProductionCountsDialog(false);
-            fetchData();
+            await fetchData();
         } catch (error) {
-            toast({ title: "Hata", description: error.message, variant: "destructive" });
+            toast({ title: 'Hat adetleri kaydedilemedi', description: error.message, variant: 'destructive' });
+        } finally {
+            setSavingCounts(false);
         }
     };
 
@@ -1728,15 +1683,17 @@ const ManualDataTracking = () => {
             .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
             .filter(entry => {
                 const hasRecords = entry.manualQuantity > 0 || entry.repairQuantity > 0;
-                const hasProduction = toSafeNumber(monthlyTotals[entry.yearMonth]?.total_production) > 0;
+                const hasProduction = productionFor(entry.yearMonth).production > 0;
                 return hasRecords || hasProduction;
             })
             .map(entry => {
                 const full = analysisRange.from <= entry.yearMonth + '-01' && analysisRange.to >= monthEnd(entry.yearMonth);
-                const totalProduction = full ? toSafeNumber(monthlyTotals[entry.yearMonth]?.total_production) : 0;
+                const source = productionFor(entry.yearMonth);
+                const totalProduction = full ? source.production ?? 0 : 0;
                 const totalCost = entry.manualCost + entry.repairCost;
                 return {
                     ...entry,
+                    fromLines: source.fallback,
                     totalProduction,
                     totalCost,
                     manualRate: totalProduction > 0 ? (entry.manualQuantity / totalProduction) * 100 : 0,
@@ -2084,7 +2041,7 @@ const ManualDataTracking = () => {
         getManualRecordCost,
         getRepairRecordCost,
         lineNameMap,
-        monthlyTotals,
+        productionFor,
         productionCounts
     ]);
 
@@ -2227,6 +2184,10 @@ const ManualDataTracking = () => {
         setShowMonthlyDialog(true);
     };
 
+    const monthlySource = productionFor(monthlyFormData.year + '-' + monthlyFormData.month);
+    const draftSource = productionFor(prodCountsFormData.year + '-' + prodCountsFormData.month);
+    const draftLineTotal = (draftSource.lines || 0) + prodCountsFormData.entries.reduce((sum, e) =>
+        sum + (Number(e.production_qty) || 0) - e.original, 0);
     const monthlyCostChartData = useMemo(() => analysisSummary.monthlyChartData, [analysisSummary.monthlyChartData]);
 
     return (
@@ -2307,6 +2268,13 @@ const ManualDataTracking = () => {
                                         />
                                         <div className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 font-medium select-none">Adet</div>
                                     </div>
+                                    {monthlySource.lines > 0 && <div className="text-sm space-y-2">
+                                        <p>Hat toplamı <strong>{monthlySource.lines.toLocaleString('tr-TR')}</strong> adet.
+                                            {!monthlySource.plant && ' Aylık giriş yapılana kadar raporlarda otomatik kullanılır.'}</p>
+                                        {Number(monthlyFormData.total_production) > 0 && Number(monthlyFormData.total_production) !== monthlySource.lines &&
+                                            <p className="text-amber-800">Hat toplamı ile aylık giriş arasındaki fark {(monthlySource.lines - Number(monthlyFormData.total_production)).toLocaleString('tr-TR')} adet. Kaydederseniz aylık giriş esas alınır.</p>}
+                                        <Button type="button" variant="outline" size="sm" onClick={() => setMonthlyFormData(prev => ({ ...prev, total_production: monthlySource.lines }))}>Hat toplamını al</Button>
+                                    </div>}
                                 </div>
 
                                 {(() => {
@@ -2345,7 +2313,7 @@ const ManualDataTracking = () => {
                                     const monthRepairs = allRepairRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
                                     const totalManual = monthRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
                                     const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
-                                    const inputProduction = Number(monthlyFormData.total_production) || 0;
+                                    const inputProduction = Number(monthlyFormData.total_production) || monthlySource.lines || 0;
 
                                     if (inputProduction > 0) {
                                         const manualPercent = ((totalManual / inputProduction) * 100).toFixed(1);
@@ -2413,6 +2381,119 @@ const ManualDataTracking = () => {
                         </DialogContent>
                     </Dialog>
 
+                    {/* Hat Bazlı Üretim Adetleri Dialog */}
+                    <Dialog open={showProductionCountsDialog} onOpenChange={setShowProductionCountsDialog}>
+                        <DialogContent className="sm:max-w-4xl p-0 overflow-hidden bg-white rounded-2xl shadow-xl border-0 h-[85vh] flex flex-col">
+                            <DialogHeader className="bg-gradient-to-r from-orange-600 to-amber-600 px-8 py-5 shrink-0">
+                                <div className="flex items-center gap-3">
+                                    <div className="bg-white/20 p-2 rounded-lg backdrop-blur-sm">
+                                        <Factory className="w-6 h-6 text-white" />
+                                    </div>
+                                    <div>
+                                        <DialogTitle className="text-xl font-bold text-white">Hat Bazlı Üretim Adetleri</DialogTitle>
+                                        <DialogDescription className="text-orange-100/90 text-sm mt-0.5">
+                                            Her hat için aylık toplam üretim verilerini girin. Sistem otomatik olarak dağılım oranlarını hesaplayacaktır.
+                                        </DialogDescription>
+                                    </div>
+                                </div>
+                            </DialogHeader>
+
+                            <div className="flex-1 overflow-y-auto p-8 space-y-6 bg-gray-50/50">
+                                <div className="grid grid-cols-2 gap-6 bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                                    <div className="space-y-2.5">
+                                        <Label className="text-base font-semibold text-gray-700">Yıl</Label>
+                                        <Select value={prodCountsFormData.year} onValueChange={value => editLines(value + '-' + prodCountsFormData.month)}>
+                                            <SelectTrigger className="h-12 border-gray-300 focus:border-orange-500 rounded-xl bg-white shadow-sm text-base">
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                {Array.from({ length: new Date().getFullYear() - 2022 }, (_, i) => 2024 + i).map(y => (
+                                                    <SelectItem key={y} value={String(y)} className="text-base py-2.5">{y}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                    <div className="space-y-2.5">
+                                        <Label className="text-base font-semibold text-gray-700">Ay</Label>
+                                        <Select value={prodCountsFormData.month} onValueChange={value => editLines(prodCountsFormData.year + '-' + value)}>
+                                            <SelectTrigger className="h-12 border-gray-300 focus:border-orange-500 rounded-xl bg-white shadow-sm text-base">
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(m => (
+                                                    <SelectItem key={m} value={m} className="text-base py-2.5">{format(new Date(2000, Number(m) - 1, 1), 'MMMM', { locale: tr })}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-4">
+                                    <div className="rounded-lg border bg-slate-50 p-3 text-sm" aria-live="polite">
+                                        Hat toplamı <strong>{draftLineTotal.toLocaleString('tr-TR')}</strong> adet.
+                                        {draftSource.plant ? <>
+                                            {' '}Aylık giriş <strong>{draftSource.plant.toLocaleString('tr-TR')}</strong> adet.
+                                            {draftLineTotal === draftSource.plant ? <p className="text-emerald-700">Toplamlar eşleşiyor.</p> :
+                                                <p className="text-amber-800">Hat toplamı aylık girişten {Math.abs(draftLineTotal - draftSource.plant).toLocaleString('tr-TR')} adet {draftLineTotal > draftSource.plant ? 'fazla' : 'eksik'}. Raporlarda aylık giriş esas alınır.</p>}
+                                        </> : ' Aylık giriş yok. Kaydedilen hat toplamı raporlarda otomatik kullanılır.'}
+                                    </div>
+                                    <Label className="text-lg font-bold text-gray-800 flex items-center gap-2">
+                                        <ListOrdered className="w-5 h-5 text-gray-500" />
+                                        Hat Listesi ve Üretim Girişi
+                                    </Label>
+                                    <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm bg-white">
+                                        <table className="w-full text-sm">
+                                            <thead className="bg-gray-50/80 sticky top-0 border-b border-gray-100">
+                                                <tr>
+                                                    <th className="px-6 py-4 text-left font-semibold text-gray-600 w-1/2">Hat Adı</th>
+                                                    <th className="px-6 py-4 text-left font-semibold text-gray-600 w-1/2">Üretim Adedi</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-gray-100">
+                                                {(prodCountsFormData.entries || []).map((entry, idx) => (
+                                                    <tr key={entry.line_id} className="hover:bg-gray-50/50 transition-colors group">
+                                                        <td className="px-6 py-3 font-medium text-gray-800 text-base">{entry.line_name}</td>
+                                                        <td className="px-6 py-3">
+                                                            <div className="relative">
+                                                                <Input
+                                                                    type="number"
+                                                                    placeholder="0"
+                                                                    className="h-11 border-gray-200 focus:border-orange-500 focus:ring-orange-100 rounded-lg text-right font-semibold pr-10 hover:border-orange-300 transition-colors"
+                                                                    min="0" step="1" aria-label={entry.line_name + " üretim adedi"} value={entry.production_qty}
+                                                                    onChange={(e) => {
+                                                                        const newEntries = [...prodCountsFormData.entries];
+                                                                        newEntries[idx] = { ...newEntries[idx], production_qty: e.target.value };
+                                                                        setProdCountsFormData(prev => ({ ...prev, entries: newEntries }));
+                                                                    }}
+                                                                />
+                                                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs pointer-events-none">Adet</div>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                            <tfoot className="bg-gray-50 font-semibold border-t border-gray-200">
+                                                <tr>
+                                                    <td className="px-6 py-4 text-right text-gray-600">Toplam:</td>
+                                                    <td className="px-6 py-4 text-right text-orange-600 text-lg">
+                                                        {draftLineTotal.toLocaleString('tr-TR')}
+                                                    </td>
+                                                </tr>
+                                            </tfoot>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="p-6 bg-white border-t border-gray-100 shrink-0 flex gap-3 justify-end">
+                                <Button variant="outline" size="lg" onClick={() => setShowProductionCountsDialog(false)} className="h-12 px-6 border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 font-medium">İptal</Button>
+                                <Button size="lg" disabled={savingCounts} onClick={handleSaveProductionCounts} className="h-12 px-8 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-semibold shadow-lg shadow-orange-200 hover:shadow-orange-300 transition-all">
+                                    <Save className="mr-2 h-5 w-5" />
+                                    Kaydet
+                                </Button>
+                            </div>
+                        </DialogContent>
+                    </Dialog>
+
             <Tabs defaultValue={window.location.hash === "#tamir" ? "repairs" : "data"} className="w-full" onValueChange={() => window.dispatchEvent(new CustomEvent(CLOSE_DATE_PICKERS_EVENT))}>
                 <TabsList className="flex flex-wrap h-auto w-full sm:grid sm:grid-cols-3">
                     <TabsTrigger value="data">Ana Veri Takip</TabsTrigger>
@@ -2422,7 +2503,7 @@ const ManualDataTracking = () => {
 
                 <TabsContent value="repairs">
                     <RepairAnalysis repairs={allRepairRecords} totals={monthlyTotals} lineCounts={productionCounts} lineNames={lineNameMap}
-                        staff={employeeDisplayMap} costOf={getRepairRecordCost} editMonth={editMonth} loading={loading} error={reportError} />
+                        staff={employeeDisplayMap} costOf={getRepairRecordCost} editMonth={editMonth} editLines={editLines} loading={loading} error={reportError} />
                 </TabsContent>
                 <TabsContent value="data" className="space-y-4">
                     <Card>
@@ -2442,7 +2523,7 @@ const ManualDataTracking = () => {
                                         });
                                         setShowMonthlyDialog(true);
                                     }}><CalendarIcon className="mr-2 h-4 w-4" />Aylık Toplam Gir</Button>
-                                    <Button variant="secondary" onClick={openProductionCountsDialog}><Factory className="mr-2 h-4 w-4" />Hat Bazlı Üretim</Button>
+                                    <Button variant="secondary" disabled={loading || !!reportError} onClick={() => editLines(format(new Date(), 'yyyy-MM'))}><Factory className="mr-2 h-4 w-4" />Hat Bazlı Üretim</Button>
                                 </div>
                             </div>
                         </CardHeader>
@@ -2541,7 +2622,7 @@ const ManualDataTracking = () => {
 
                                 const period = repairAnalysis(aggregatedRecords.map(r => ({ record_date: r.date, quantity: r.repair_quantity })),
                                     monthlyTotals, format(filters.dateRange?.from || startOfMonth(new Date()), 'yyyy-MM-dd'),
-                                    format(filters.dateRange?.to || endOfMonth(new Date()), 'yyyy-MM-dd'));
+                                    format(filters.dateRange?.to || endOfMonth(new Date()), 'yyyy-MM-dd'), undefined, productionCounts);
 
                                 return (
                                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
@@ -2573,6 +2654,7 @@ const ManualDataTracking = () => {
                                                 </div>
                                                 <p className="text-xs text-green-700 mt-1">
                                                     {period.valid} / {period.rows.length} tam ay · Tamir {percent(period.rate)}
+                                                    {period.rows.some(r => r.fallback && r.rate != null) && ' · Hat toplamı dahil'}
                                                 </p>
                                             </CardContent>
                                         </Card>
@@ -3036,117 +3118,6 @@ const ManualDataTracking = () => {
                             <div className="p-6 bg-white border-t border-gray-100 shrink-0 flex gap-3 justify-end">
                                 <Button variant="outline" size="lg" onClick={() => setShowDailyDialog(false)} className="h-12 px-6 border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 font-medium">İptal</Button>
                                 <Button size="lg" onClick={handleSaveDailyTotal} className="h-12 px-8 bg-violet-600 hover:bg-violet-700 text-white rounded-xl font-semibold shadow-lg shadow-violet-200 hover:shadow-violet-300 transition-all">
-                                    <Save className="mr-2 h-5 w-5" />
-                                    Kaydet
-                                </Button>
-                            </div>
-                        </DialogContent>
-                    </Dialog>
-
-                    {/* Hat Bazlı Üretim Adetleri Dialog */}
-                    <Dialog open={showProductionCountsDialog} onOpenChange={setShowProductionCountsDialog}>
-                        <DialogContent className="sm:max-w-4xl p-0 overflow-hidden bg-white rounded-2xl shadow-xl border-0 h-[85vh] flex flex-col">
-                            <DialogHeader className="bg-gradient-to-r from-orange-600 to-amber-600 px-8 py-5 shrink-0">
-                                <div className="flex items-center gap-3">
-                                    <div className="bg-white/20 p-2 rounded-lg backdrop-blur-sm">
-                                        <Factory className="w-6 h-6 text-white" />
-                                    </div>
-                                    <div>
-                                        <DialogTitle className="text-xl font-bold text-white">Hat Bazlı Üretim Adetleri</DialogTitle>
-                                        <DialogDescription className="text-orange-100/90 text-sm mt-0.5">
-                                            Her hat için aylık toplam üretim verilerini girin. Sistem otomatik olarak dağılım oranlarını hesaplayacaktır.
-                                        </DialogDescription>
-                                    </div>
-                                </div>
-                            </DialogHeader>
-
-                            <div className="flex-1 overflow-y-auto p-8 space-y-6 bg-gray-50/50">
-                                <div className="grid grid-cols-2 gap-6 bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-                                    <div className="space-y-2.5">
-                                        <Label className="text-base font-semibold text-gray-700">Yıl</Label>
-                                        <Select value={prodCountsFormData.year} onValueChange={(value) => {
-                                            setProdCountsFormData(prev => ({ ...prev, year: value }));
-                                            updateProductionCountsMonth(value, prodCountsFormData.month);
-                                        }}>
-                                            <SelectTrigger className="h-12 border-gray-300 focus:border-orange-500 rounded-xl bg-white shadow-sm text-base">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {[2024, 2025, 2026].map(y => (
-                                                    <SelectItem key={y} value={String(y)} className="text-base py-2.5">{y}</SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-2.5">
-                                        <Label className="text-base font-semibold text-gray-700">Ay</Label>
-                                        <Select value={prodCountsFormData.month} onValueChange={(value) => {
-                                            setProdCountsFormData(prev => ({ ...prev, month: value }));
-                                            updateProductionCountsMonth(prodCountsFormData.year, value);
-                                        }}>
-                                            <SelectTrigger className="h-12 border-gray-300 focus:border-orange-500 rounded-xl bg-white shadow-sm text-base">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(m => (
-                                                    <SelectItem key={m} value={m} className="text-base py-2.5">{format(new Date(2000, Number(m) - 1, 1), 'MMMM', { locale: tr })}</SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-4">
-                                    <Label className="text-lg font-bold text-gray-800 flex items-center gap-2">
-                                        <ListOrdered className="w-5 h-5 text-gray-500" />
-                                        Hat Listesi ve Üretim Girişi
-                                    </Label>
-                                    <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm bg-white">
-                                        <table className="w-full text-sm">
-                                            <thead className="bg-gray-50/80 sticky top-0 border-b border-gray-100">
-                                                <tr>
-                                                    <th className="px-6 py-4 text-left font-semibold text-gray-600 w-1/2">Hat Adı</th>
-                                                    <th className="px-6 py-4 text-left font-semibold text-gray-600 w-1/2">Üretim Adedi</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-gray-100">
-                                                {(prodCountsFormData.entries || []).map((entry, idx) => (
-                                                    <tr key={entry.line_id} className="hover:bg-gray-50/50 transition-colors group">
-                                                        <td className="px-6 py-3 font-medium text-gray-800 text-base">{entry.line_name}</td>
-                                                        <td className="px-6 py-3">
-                                                            <div className="relative">
-                                                                <Input
-                                                                    type="number"
-                                                                    placeholder="0"
-                                                                    className="h-11 border-gray-200 focus:border-orange-500 focus:ring-orange-100 rounded-lg text-right font-semibold pr-10 hover:border-orange-300 transition-colors"
-                                                                    value={entry.production_qty}
-                                                                    onChange={(e) => {
-                                                                        const newEntries = [...prodCountsFormData.entries];
-                                                                        newEntries[idx] = { ...newEntries[idx], production_qty: e.target.value };
-                                                                        setProdCountsFormData(prev => ({ ...prev, entries: newEntries }));
-                                                                    }}
-                                                                />
-                                                                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs pointer-events-none">Adet</div>
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                            <tfoot className="bg-gray-50 font-semibold border-t border-gray-200">
-                                                <tr>
-                                                    <td className="px-6 py-4 text-right text-gray-600">Toplam:</td>
-                                                    <td className="px-6 py-4 text-right text-orange-600 text-lg">
-                                                        {(prodCountsFormData.entries || []).reduce((sum, e) => sum + (Number(e.production_qty) || 0), 0).toLocaleString('tr-TR')}
-                                                    </td>
-                                                </tr>
-                                            </tfoot>
-                                        </table>
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="p-6 bg-white border-t border-gray-100 shrink-0 flex gap-3 justify-end">
-                                <Button variant="outline" size="lg" onClick={() => setShowProductionCountsDialog(false)} className="h-12 px-6 border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 font-medium">İptal</Button>
-                                <Button size="lg" onClick={handleSaveProductionCounts} className="h-12 px-8 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-semibold shadow-lg shadow-orange-200 hover:shadow-orange-300 transition-all">
                                     <Save className="mr-2 h-5 w-5" />
                                     Kaydet
                                 </Button>

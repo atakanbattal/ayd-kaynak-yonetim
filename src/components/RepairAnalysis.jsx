@@ -16,17 +16,16 @@ function RateTooltip({ active, payload }) {
   const r = payload?.[0]?.payload;
   if (!active || !r) return null;
   return <div className="rounded-lg border bg-white p-3 shadow-md text-sm space-y-1">
-    <strong>{r.month}</strong><div>Üretim {whole(r.production)}</div><div>Tamir {whole(r.repairs)}</div>
+    <strong>{r.month}</strong><div>Üretim {whole(r.production)}{r.fallback && ' (hat toplamı)'}</div><div>Tamir {whole(r.repairs)}</div>
     <div className="font-semibold text-orange-800">{r.rate == null ? r.status : 'Oran ' + percent(r.rate)}</div>
     <div>Önceki aya fark {points(r.delta)} puan</div>
   </div>;
 }
 
-export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames, staff, costOf, editMonth, loading, error }) {
+export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames, staff, costOf, editMonth, editLines, loading, error }) {
   const today = format(new Date(), 'yyyy-MM');
   const [from, setFrom] = useState(today.slice(0, 4) + '-01');
   const [to, setTo] = useState(today);
-  const [useLines, setUseLines] = useState(false);
   const [threshold, setThreshold] = useState('');
   const [detail, setDetail] = useState('');
   const [group, setGroup] = useState(0);
@@ -34,12 +33,12 @@ export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames,
   const target = threshold === '' ? null : Number(threshold.replace(',', '.'));
   const invalidTarget = target !== null && (!Number.isFinite(target) || target < 0 || !threshold.trim());
   const valid = from && to && from <= to && from >= '1900-01' && to <= today && from.length === 7 && to.length === 7;
-  const period = useMemo(() => valid ? repairAnalysis(repairs, totals, from + '-01', monthEnd(to), costOf, lineCounts, useLines) : null,
-    [valid, from, to, repairs, totals, costOf, lineCounts, useLines]);
+  const period = useMemo(() => valid ? repairAnalysis(repairs, totals, from + '-01', monthEnd(to), costOf, lineCounts) : null,
+    [valid, from, to, repairs, totals, costOf, lineCounts]);
   const rates = useMemo(() => period ? lineRepairRates(repairs, lineCounts, period.rows, lineNames) : [],
     [period, repairs, lineCounts, lineNames]);
   const differences = period?.rows.filter(r => r.difference) || [];
-  const alternatives = period?.rows.filter(r => !r.plant && r.lines) || [];
+  const automatic = period?.rows.filter(r => r.fallback) || [];
   const data = useMemo(() => {
     if (!period) return [];
     const rows = repairs.filter(r => {
@@ -58,7 +57,7 @@ export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames,
   const createReport = () => ({
     title: 'Tamir analizi ve aylık üretim', reportId: 'TAMIR-' + from + '-' + to + '-' + Date.now(), landscape: true,
     filters: { Dönem: from + ' – ' + to, 'Dağılımların dönemi': scope, 'Hedef oran': percent(target),
-      'Üretim kaynağı': period.rows.some(r => r.fallback) ? 'Aylık giriş, eksik ayda hat toplamı (tahmini)' : 'Aylık üretim girişleri', 'Rapor tarihi': format(new Date(), 'dd.MM.yyyy HH:mm') },
+      'Üretim kaynağı': period.rows.some(r => r.fallback) ? 'Aylık giriş, eksik ayda otomatik hat toplamı' : 'Aylık üretim girişleri', 'Rapor tarihi': format(new Date(), 'dd.MM.yyyy HH:mm') },
     kpiCards: [{ title: 'Toplam tamir', value: whole(period.repairs) }, { title: 'Orana giren tamir', value: whole(period.covered) },
       { title: 'Kapsanan üretim', value: whole(period.production) }, { title: 'Ağırlıklı oran', value: percent(period.rate) },
       { title: 'Hesaplanan ay', value: period.valid + ' / ' + period.rows.length },
@@ -89,14 +88,21 @@ export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames,
         <Button variant="outline" onClick={() => change((year-1) + '-01', (year-1) + '-12')}>Geçen yıl</Button>
         <Button variant="outline" onClick={() => change(offsetMonth(today, -11), today)}>Son 12 ay</Button>
       </div>
-      {alternatives.length > 0 && <label className="flex items-start gap-2 text-sm text-slate-700">
-        <input type="checkbox" className="mt-1" checked={useLines} onChange={e => setUseLines(e.target.checked)}/>
-        <span>Aylık girişi eksik olan aylarda hat toplamını kullan ({alternatives.map(r => r.month + ' · ' + whole(r.lines)).join(', ')}).
-          <span className="block text-xs">Bu seçenek kayıtları değiştirmez. Eksik hat varsa tahmini oran yüksek çıkabilir.</span></span>
-      </label>}
-      {differences.length > 0 && <details className="text-sm text-amber-900 rounded-lg bg-amber-50 p-3">
+      {automatic.length > 0 && <div className="text-sm text-blue-900 rounded-lg bg-blue-50 p-3">
+        <strong>Hat toplamı otomatik kullanıldı.</strong> {automatic.map(r => r.month + ' · ' + whole(r.lines)).join(', ')}
+        <p className="text-xs mt-1">Aylık üretim girildiğinde o değer esas alınır. Eksik hat varsa oran yüksek çıkabilir.</p>
+      </div>}
+      {differences.length > 0 && <details className="text-sm text-amber-950 rounded-lg border border-amber-200 bg-amber-50 p-3">
         <summary className="cursor-pointer font-medium">{differences.length} ayda hat toplamı aylık girişten farklı. Hesapta aylık giriş kullanıldı.</summary>
-        {differences.map(r => <div key={r.key} className="mt-1">{r.month} · Aylık {whole(r.plant)} · Hatlar {whole(r.lines)} · Fark {r.difference > 0 ? '+' : ''}{whole(r.difference)}</div>)}
+        {differences.map(r => <div key={r.key} className="mt-2 pt-2 border-t border-amber-200">
+          <p><strong>{r.month}</strong> · Aylık {whole(r.plant)} · Hatlar {whole(r.lines)} · Fark {r.difference > 0 ? '+' : ''}{whole(r.difference)}</p>
+          <p className="text-xs mt-1">{lineCounts.filter(c => c.year_month === r.key && c.production_qty > 0)
+            .map(c => (lineNames.get(c.line_id) || 'Diğer') + ' ' + whole(Number(c.production_qty))).join(' · ')}</p>
+          <div className="flex flex-wrap gap-2 mt-2">
+            <Button size="sm" variant="outline" onClick={() => editLines(r.key)}>Hatları düzenle</Button>
+            <Button size="sm" variant="outline" onClick={() => editMonth(r.key)}>Aylık girişi düzenle</Button>
+          </div>
+        </div>)}
       </details>}
       {!valid && <p role="alert">Geçerli bir başlangıç ve bitiş ayı seçin.</p>}
       {invalidTarget && <p role="alert">Hedef için sıfır veya pozitif bir sayı girin.</p>}
@@ -104,7 +110,7 @@ export default function RepairAnalysis({ repairs, totals, lineCounts, lineNames,
     {period && <>
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
         {[
-          [period.rows.some(r => r.fallback) ? 'Tahmini ağırlıklı oran' : 'Ağırlıklı tamir oranı', percent(period.rate), whole(period.covered) + ' tamir / ' + whole(period.production) + ' üretim'],
+          ['Ağırlıklı tamir oranı', percent(period.rate), whole(period.covered) + ' tamir / ' + whole(period.production) + ' üretim'],
           ['Toplam tamir', whole(period.repairs), formatCurrency(period.cost) + ' tahmini maliyet'],
           ['En yüksek oran', percent(period.worst?.rate), period.worst?.month || 'Üretim eksik'],
           ['En düşük oran', percent(period.best?.rate), period.best?.month || 'Üretim eksik'],

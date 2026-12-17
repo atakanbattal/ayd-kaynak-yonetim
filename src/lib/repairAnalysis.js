@@ -8,13 +8,24 @@ export const points = n => n == null ? '—' : (n > 0 ? '+' : '') + decimal(n, 3
 const rounded = value => value == null ? null : Number(value.toFixed(4));
 const sum = (rows, field) => rows.reduce((n, row) => n + row[field], 0);
 
-export function repairAnalysis(records, totals, from, to, costOf = row => Number(row.total_cost) || 0, lineCounts = [], useLines = false) {
-  const byLine = new Map();
+// Aylık giriş her zaman öncelikli. Hat toplamı hesaplanır, aylık giriş olarak saklanmaz.
+export function monthlyProduction(totals, lineCounts = []) {
+  const sums = new Map();
   for (const row of lineCounts) {
     if (!(row.production_qty > 0)) continue;
-    const key = row.year_month;
-    byLine.set(key, (byLine.get(key) || 0) + Number(row.production_qty));
+    sums.set(row.year_month, (sums.get(row.year_month) || 0) + Number(row.production_qty));
   }
+  return key => {
+    const quantity = Number(totals[key]?.total_production);
+    const plant = quantity > 0 ? quantity : null;
+    const lines = sums.get(key) ?? null;
+    return { plant, lines, difference: plant && lines ? lines - plant : null,
+      production: plant ?? lines, fallback: !plant && !!lines };
+  };
+}
+
+export function repairAnalysis(records, totals, from, to, costOf = row => Number(row.total_cost) || 0, lineCounts = []) {
+  const productionFor = monthlyProduction(totals, lineCounts);
   const byMonth = new Map();
   for (const record of records) {
     const date = record.record_date;
@@ -32,13 +43,8 @@ export function repairAnalysis(records, totals, from, to, costOf = row => Number
   for (let key = from.slice(0, 7); key <= to.slice(0, 7); key = offsetMonth(key, 1)) {
     const stats = byMonth.get(key);
     const repairs = stats?.repairs ?? 0;
-    const quantity = Number(totals[key]?.total_production);
     const partial = from > key + '-01' || to < monthEnd(key);
-    const plant = quantity > 0 ? quantity : null;
-    const lines = byLine.get(key) ?? null;
-    const difference = plant && lines ? lines - plant : null;
-    const fallback = !plant && !!lines && useLines && !partial;
-    const production = fallback ? lines : plant;
+    const { plant, lines, difference, production, fallback } = productionFor(key);
     const rate = !partial && production ? 100 * repairs / production : null;
     const previous = rows.at(-1)?.rate;
     const delta = rate != null && previous != null ? rate - previous : null;
@@ -92,13 +98,13 @@ export function repairSections(summary, target = null) {
       options: { rightAlignColumns: [1,2,3,4,5,6,7] } },
     ...(summary.rows.some(r => r.lines) ? [{
       title: 'Üretim kaynakları ve farklar', headers: ['Ay', 'Aylık giriş', 'Hat toplamı', 'Hat − aylık', 'Oranda kullanılan kaynak'],
-      rows: summary.rows.map(r => [r.month, r.plant, r.lines, r.difference, r.rate == null ? r.status : r.fallback ? 'Hat toplamı (tahmini)' : 'Aylık giriş']),
+      rows: summary.rows.map(r => [r.month, r.plant, r.lines, r.difference, r.rate == null ? r.status : r.fallback ? 'Otomatik hat toplamı' : 'Aylık giriş']),
     }] : []),
     { title: 'Hesaplama ve kapsam', type: 'list', items: [
       { header: 'Ağırlıklı tamir oranı ' + percent(summary.rate), details: [
-        decimal(summary.covered, 0) + ' tamir / ' + decimal(summary.production, 0) + ' üretim × 100. Üretimi girilmiş ' + summary.valid + ' tam ay kullanıldı.',
+        decimal(summary.covered, 0) + ' tamir / ' + decimal(summary.production, 0) + ' üretim × 100. Üretim verisi olan ' + summary.valid + ' tam ay kullanıldı.',
         decimal(summary.excluded, 0) + ' tamir oran dışında. Kısmi aylar veya üretimi olmayan aylar için yüzde hesaplanmaz.',
-        ...(summary.rows.some(r => r.fallback) ? ['Aylık girişi eksik aylar için girilen hat adetleri toplandı. Eksik hat varsa oran yüksek çıkabilir.'] : []),
+        ...(summary.rows.some(r => r.fallback && r.rate != null) ? ['Aylık girişi eksik aylar için hat toplamı otomatik kullanıldı. Eksik hat varsa oran yüksek çıkabilir.'] : []),
         'Tamir işlem adedi kullanılır. Aynı parça birden fazla kez tamir edilmiş olabilir.',
       ] },
       ...(summary.worst ? [{ header: 'En yüksek ve en düşük oran', details: [
