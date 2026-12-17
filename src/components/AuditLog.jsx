@@ -1,3 +1,5 @@
+import { readAllRows } from '@/lib/readAllRows';
+import { monthlyTrend, distribution } from '@/lib/reportSections';
 import React, { useState, useEffect, useMemo } from 'react';
 import { ShieldCheck, Search, Calendar, User, Download, FileText, BarChart3, TrendingUp, Activity, Clock, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,13 +29,15 @@ const AuditLog = () => {
   const [activeTab, setActiveTab] = useState('data');
   const { toast } = useToast();
 
+  const [visibleCount, setVisibleCount] = useState(150);
+  const [ready, setReady] = useState(false);
   // Analiz verileri
   const analysisData = useMemo(() => {
-    if (!logs.length) return null;
+    if (!filteredLogs.length) return null;
 
     // Eylem tipi bazlı analiz
     const byAction = {};
-    logs.forEach(log => {
+    filteredLogs.forEach(log => {
       let actionType = 'Diğer';
       if (log.action?.includes('CREATE')) actionType = 'Oluşturma';
       else if (log.action?.includes('UPDATE')) actionType = 'Güncelleme';
@@ -58,7 +62,7 @@ const AuditLog = () => {
 
     // Kullanıcı bazlı analiz
     const byUser = {};
-    logs.forEach(log => {
+    filteredLogs.forEach(log => {
       const userName = log.user_name || 'Bilinmeyen';
       if (!byUser[userName]) byUser[userName] = { total: 0, create: 0, update: 0, delete: 0 };
       byUser[userName].total++;
@@ -74,7 +78,7 @@ const AuditLog = () => {
 
     // Saatlik aktivite
     const byHour = {};
-    logs.forEach(log => {
+    filteredLogs.forEach(log => {
       const hour = new Date(log.created_at).getHours();
       if (!byHour[hour]) byHour[hour] = 0;
       byHour[hour]++;
@@ -87,7 +91,7 @@ const AuditLog = () => {
 
     // Günlük trend
     const byDate = {};
-    logs.forEach(log => {
+    filteredLogs.forEach(log => {
       const date = format(new Date(log.created_at), 'dd MMM', { locale: tr });
       if (!byDate[date]) byDate[date] = 0;
       byDate[date]++;
@@ -99,7 +103,7 @@ const AuditLog = () => {
 
     // Modül bazlı analiz
     const byModule = {};
-    logs.forEach(log => {
+    filteredLogs.forEach(log => {
       let module = 'Diğer';
       const action = log.action || '';
       if (action.includes('WPS')) module = 'WPS';
@@ -120,12 +124,12 @@ const AuditLog = () => {
       .sort((a, b) => b.value - a.value);
 
     return {
-      total: logs.length,
+      total: filteredLogs.length,
       uniqueUsers: Object.keys(byUser).length,
       creates: byAction['Oluşturma'] || 0,
       updates: byAction['Güncelleme'] || 0,
       deletes: byAction['Silme'] || 0,
-      todayCount: logs.filter(l => {
+      todayCount: filteredLogs.filter(l => {
         const today = new Date();
         const logDate = new Date(l.created_at);
         return logDate.toDateString() === today.toDateString();
@@ -136,15 +140,15 @@ const AuditLog = () => {
       dailyData,
       moduleData,
     };
-  }, [logs]);
+  }, [filteredLogs]);
 
   const fetchLogs = async () => {
-    const { data, error } = await supabase.from('audit_log').select('*').order('created_at', { ascending: false });
-    if (error) {
-      toast({ title: "Denetim Kayıtları Yüklenemedi", description: error.message, variant: "destructive" });
-    } else {
+    try {
+      const data = await readAllRows(options => supabase.from('audit_log').select('*', options).order('created_at', { ascending: false }));
       setLogs(data);
-      setFilteredLogs(data);
+      setReady(true);
+    } catch (error) {
+      toast({ title: "Denetim Kayıtları Yüklenemedi", description: error.message, variant: "destructive" });
     }
   };
 
@@ -175,6 +179,7 @@ const AuditLog = () => {
       });
     }
     setFilteredLogs(tempLogs);
+    setVisibleCount(150);
   }, [filters, logs]);
 
   const uniqueUsers = [...new Set(logs.map(log => log.user_name).filter(Boolean))];
@@ -184,34 +189,16 @@ const AuditLog = () => {
     try {
       toast({ title: "Detaylı denetim raporu hazırlanıyor...", description: "Tüm aktivite verileri toplanıyor." });
 
-      const dateFrom = filters.dateRange?.from ? format(startOfDay(filters.dateRange.from), 'yyyy-MM-dd') : null;
-      const dateTo = filters.dateRange?.to ? format(endOfDay(filters.dateRange.to), 'yyyy-MM-dd') : null;
-
-      let query = supabase.from('audit_log').select('*').order('created_at', { ascending: false });
-      if (dateFrom && dateTo) {
-        query = query.gte('created_at', dateFrom).lte('created_at', dateTo);
-      }
-      const { data: allLogs } = await query.limit(1000);
-
-      const filteredData = (allLogs || []).filter(log => {
-        const searchMatch = !filters.searchTerm || 
-          (log.details && log.details.toLowerCase().includes(filters.searchTerm.toLowerCase())) ||
-          (log.user_name && log.user_name.toLowerCase().includes(filters.searchTerm.toLowerCase()));
-        const userMatch = filters.user === 'all' || log.user_name === filters.user;
-        const actionMatch = filters.action === 'all' || log.action === filters.action;
-        return searchMatch && userMatch && actionMatch;
-      });
-
-      // Kullanıcı bazlı analiz
+      const filteredData = filteredLogs;
       const byUser = filteredData.reduce((acc, log) => {
         const userName = log.user_name || 'Bilinmeyen';
         if (!acc[userName]) {
           acc[userName] = { total: 0, create: 0, update: 0, delete: 0, other: 0 };
         }
         acc[userName].total++;
-        if (log.action.includes('CREATE')) acc[userName].create++;
-        else if (log.action.includes('UPDATE')) acc[userName].update++;
-        else if (log.action.includes('DELETE')) acc[userName].delete++;
+        if (log.action?.includes('CREATE')) acc[userName].create++;
+        else if (log.action?.includes('UPDATE')) acc[userName].update++;
+        else if (log.action?.includes('DELETE')) acc[userName].delete++;
         else acc[userName].other++;
         return acc;
       }, {});
@@ -232,6 +219,7 @@ const AuditLog = () => {
           'Rapor Dönemi': filters.dateRange?.from && filters.dateRange?.to
             ? `${format(filters.dateRange.from, 'dd.MM.yyyy', { locale: tr })} - ${format(filters.dateRange.to, 'dd.MM.yyyy', { locale: tr })}`
             : 'Tüm Zamanlar',
+          'Arama': filters.searchTerm || 'Tümü',
           'Kullanıcı Filtresi': filters.user === 'all' ? 'Tümü' : filters.user,
           'Eylem Filtresi': filters.action === 'all' ? 'Tümü' : filters.action,
           'Toplam Kayıt': filteredData.length.toString()
@@ -240,9 +228,9 @@ const AuditLog = () => {
           { title: 'Toplam Aktivite', value: filteredData.length.toString() },
           { title: 'Farklı Kullanıcı', value: Object.keys(byUser).length.toString() },
           { title: 'Farklı Eylem Tipi', value: Object.keys(byAction).length.toString() },
-          { title: 'Oluşturma İşlemleri', value: filteredData.filter(l => l.action.includes('CREATE')).length.toString() },
-          { title: 'Güncelleme İşlemleri', value: filteredData.filter(l => l.action.includes('UPDATE')).length.toString() },
-          { title: 'Silme İşlemleri', value: filteredData.filter(l => l.action.includes('DELETE')).length.toString() }
+          { title: 'Oluşturma İşlemleri', value: filteredData.filter(l => l.action?.includes('CREATE')).length.toString() },
+          { title: 'Güncelleme İşlemleri', value: filteredData.filter(l => l.action?.includes('UPDATE')).length.toString() },
+          { title: 'Silme İşlemleri', value: filteredData.filter(l => l.action?.includes('DELETE')).length.toString() }
         ],
         tableData: {
           headers: ['Tarih/Saat', 'Kullanıcı', 'Eylem', 'Detay'],
@@ -260,20 +248,12 @@ const AuditLog = () => {
         ]
       };
 
-      // Kullanıcı bazlı özet ekle
-      if (Object.keys(byUser).length > 0) {
-        reportData.tableData.rows.push(
-          ['---', '---', '---', '---'],
-          ...Object.entries(byUser)
-            .sort((a, b) => b[1].total - a[1].total)
-            .map(([userName, data]) => [
-              'ÖZET',
-              userName,
-              `Toplam: ${data.total}, Oluştur: ${data.create}, Güncelle: ${data.update}, Sil: ${data.delete}`,
-              'Kullanıcı Özeti'
-            ])
-        );
-      }
+      reportData.sections = [
+        monthlyTrend(filteredData, r => format(new Date(r.created_at), 'yyyy-MM'), 'Aylık işlem hacmi', 'İşlem'),
+        distribution('Eyleme göre dağılım', byAction, 'İşlem'),
+        { title: 'Kullanıcı bazında işlemler', headers: ['Kullanıcı', 'Toplam', 'Oluşturma', 'Güncelleme', 'Silme', 'Diğer'],
+          rows: Object.entries(byUser).sort((a,b) => b[1].total - a[1].total).map(([name, r]) => [name, r.total, r.create, r.update, r.delete, r.other]) }
+      ];
 
       await openPrintWindow(reportData, toast);
     } catch (error) {
@@ -298,7 +278,7 @@ const AuditLog = () => {
               </CardTitle>
               <CardDescription>Sistemde gerçekleştirilen tüm kritik işlemleri ve değişiklikleri takip edin.</CardDescription>
             </div>
-            <Button variant="outline" onClick={handleGenerateDetailedReport}>
+            <Button variant="outline" disabled={!ready || !filteredLogs.length} onClick={handleGenerateDetailedReport}>
               <Download className="h-4 w-4 mr-2" />
               Detaylı Rapor
             </Button>
@@ -354,7 +334,7 @@ const AuditLog = () => {
                     </tr>
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-200">
-                    {filteredLogs.length > 0 ? filteredLogs.map(log => (
+                    {filteredLogs.length > 0 ? filteredLogs.slice(0, visibleCount).map(log => (
                       <tr key={log.id}>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{new Date(log.created_at).toLocaleString('tr-TR')}</td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{log.user_name}</td>
@@ -375,6 +355,7 @@ const AuditLog = () => {
                     )}
                   </tbody>
                 </table>
+                {visibleCount < filteredLogs.length && <Button variant="outline" onClick={() => setVisibleCount(n => n + 150)}>Daha fazla göster ({visibleCount} / {filteredLogs.length})</Button>}
               </div>
             </TabsContent>
 

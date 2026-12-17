@@ -1,3 +1,5 @@
+import { monthlyTrend, distribution } from '@/lib/reportSections';
+import { readAllRows } from '@/lib/readAllRows';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { FileText, Plus, Save, AlertCircle, Info, Search, Edit, Trash2, Eye, Download, Upload, Paperclip, X, BarChart3 } from 'lucide-react';
@@ -408,12 +410,8 @@ const WPSCreator = () => {
     try {
       toast({ title: "WPS detaylı rapor hazırlanıyor...", description: "Tüm WPS verileri toplanıyor." });
 
-      const { data: allWps, error } = await supabase
-        .from('wps')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (error) throw error;
+      const allWps = await readAllRows(options => supabase.from('wps')
+        .select('*', options).order('created_at', { ascending: false }));
 
       const filteredWps = searchTerm
         ? allWps.filter(item =>
@@ -452,6 +450,7 @@ const WPSCreator = () => {
         title: 'WPS Yönetimi - Detaylı Rapor',
         reportId,
         filters: {
+          'Arama': searchTerm || 'Tümü',
           'Toplam WPS Sayısı': filteredWps.length.toString()
         },
         kpiCards: [
@@ -459,6 +458,12 @@ const WPSCreator = () => {
           { title: 'Farklı Proses', value: Object.keys(byProcess).length.toString() },
           { title: 'Farklı Pozisyon', value: Object.keys(byPosition).length.toString() },
           { title: 'Farklı Malzeme', value: Object.keys(byMaterial).length.toString() }
+        ],
+        sections: [
+          monthlyTrend(filteredWps, w => w.created_at, 'Aylık WPS oluşturma', 'WPS'),
+          distribution('Kaynak prosesi', byProcess),
+          distribution('Pozisyon', byPosition),
+          distribution('Malzeme', byMaterial)
         ],
         tableData: {
           headers: ['WPS Kodu', 'Parça Kodu', 'Malzeme', 'Kalınlık', 'Proses', 'Pozisyon', 'Birleştirme Tipi', 'Kaynak Ağzı', 'Oluşturulma Tarihi'],

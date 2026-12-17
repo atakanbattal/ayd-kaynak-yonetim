@@ -1,3 +1,5 @@
+import { monthlyTrend, distribution } from '@/lib/reportSections';
+import { readAllRows } from '@/lib/readAllRows';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Wrench, Plus, Edit, Trash2, Save, FileText, Search, Upload, X, Image as ImageIcon, Download, BarChart3, TrendingUp, Target, Calendar } from 'lucide-react';
@@ -217,12 +219,8 @@ const FixtureImprovement = () => {
     try {
       toast({ title: "Detaylı fikstür iyileştirme raporu hazırlanıyor...", description: "Tüm fikstür verileri toplanıyor." });
 
-      const { data: allImprovements, error } = await supabase
-        .from('fixture_improvements')
-        .select('*')
-        .order('improvement_date', { ascending: false });
-
-      if (error) throw error;
+      const allImprovements = await readAllRows(options => supabase.from('fixture_improvements')
+        .select('*', options).order('improvement_date', { ascending: false }));
 
       const filteredData = allImprovements.filter(f => {
         const searchMatch = !searchTerm ||
@@ -265,6 +263,7 @@ const FixtureImprovement = () => {
         title: 'Fikstür İyileştirme - Detaylı Analiz Raporu',
         reportId,
         filters: {
+          'Arama': searchTerm || 'Tümü',
           'Toplam Kayıt': filteredData.length + ' adet'
         },
         kpiCards: [
@@ -275,11 +274,17 @@ const FixtureImprovement = () => {
           { title: 'Önce-Sonra Tam', value: withBoth.toString() },
           { title: 'Aktif Ay Sayısı', value: Object.keys(byMonth).length.toString() }
         ],
+        sections: [
+          monthlyTrend(filteredData, f => f.improvement_date, 'Aylık fikstür iyileştirmeleri', 'Adet'),
+          distribution('Sorumlu bazında iyileştirme', byResponsible),
+          { title: 'Görsel kayıt durumu', headers: ['Önce', 'Sonra', 'İkisi de', 'Görsel yok'], rows: [[withBefore, withAfter, withBoth, withNone]] },
+          { title: 'İyileştirme ayrıntıları', headers: ['Tarih', 'Parça', 'Sorumlu', 'Gerekçe', 'Sonuç'],
+            rows: filteredData.map(f => [f.improvement_date, f.part_code, f.responsible, f.improvement_reason, f.result]) }
+        ],
         tableData: {
           headers: ['Parça Kodu', 'İyileştirme Sayısı', 'Resimli Kayıt', 'Oran (%)'],
           rows: Object.entries(byPartCode)
             .sort((a, b) => b[1].count - a[1].count)
-            .slice(0, 20)
             .map(([partCode, data]) => [
               partCode,
               data.count.toString(),
@@ -293,49 +298,6 @@ const FixtureImprovement = () => {
           { title: 'Onaylayan', name: '', role: '..................' }
         ]
       };
-
-      // Aylık Trend Analizi ekle
-      reportData.tableData.rows.push(
-        ['===', '===', '===', '==='],
-        ['AYLIK TREND ANALİZİ', '', '', ''],
-        ['Ay', 'İyileştirme Sayısı', '', ''],
-        ...Object.entries(byMonth)
-          .sort(([a], [b]) => new Date(a) - new Date(b))
-          .map(([month, count]) => [
-            month,
-            count.toString(),
-            '',
-            ''
-          ])
-      );
-
-      // Sorumlu Bazlı Analiz ekle
-      if (Object.keys(byResponsible).length > 0) {
-        reportData.tableData.rows.push(
-          ['===', '===', '===', '==='],
-          ['SORUMLU BAZLI ANALİZ', '', '', ''],
-          ['Sorumlu', 'İyileştirme Sayısı', 'Oran (%)', ''],
-          ...Object.entries(byResponsible)
-            .sort((a, b) => b[1] - a[1])
-            .map(([responsible, count]) => [
-              responsible,
-              count.toString(),
-              `%${((count / filteredData.length) * 100).toFixed(1)}`,
-              ''
-            ])
-        );
-      }
-
-      // Resim Durumu Analizi ekle
-      reportData.tableData.rows.push(
-        ['===', '===', '===', '==='],
-        ['RESİM DURUMU ANALİZİ', '', '', ''],
-        ['Durum', 'Kayıt Sayısı', 'Oran (%)', ''],
-        ['Sadece Önce Resmi', (withBefore - withBoth).toString(), `%${(((withBefore - withBoth) / filteredData.length) * 100).toFixed(1)}`, ''],
-        ['Sadece Sonra Resmi', (withAfter - withBoth).toString(), `%${(((withAfter - withBoth) / filteredData.length) * 100).toFixed(1)}`, ''],
-        ['Her İkisi de Var', withBoth.toString(), `%${((withBoth / filteredData.length) * 100).toFixed(1)}`, ''],
-        ['Resim Yok', withNone.toString(), `%${((withNone / filteredData.length) * 100).toFixed(1)}`, '']
-      );
 
       await openPrintWindow(reportData, toast);
       toast({ title: "Rapor Hazır", description: "Detaylı analiz raporu başarıyla oluşturuldu." });

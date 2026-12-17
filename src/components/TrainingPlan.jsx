@@ -1,3 +1,4 @@
+import { monthlyTrend } from '@/lib/reportSections';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -318,6 +319,12 @@ const TrainingPlan = () => {
           { title: 'Farklı Eğitmen', value: Object.keys(byTrainer).length.toString() }
         ],
         sections: [
+          monthlyTrend(filteredData, trainingDate, 'Aylık eğitim sayısı (gerçekleşen veya planlanan tarih)', 'Eğitim'),
+          { title: 'Katılıma göre eğitim süresi', headers: ['Eğitim', 'Tarih', 'Katılan', 'Dakika', 'Kişi × dakika'],
+            rows: filteredData.filter(t => t.status !== 'İptal Edildi').map(t => {
+              const n = participantsByTraining[t.id].attended;
+              return [t.name, trainingDate(t), n, t.duration_minutes || null, t.duration_minutes ? n * t.duration_minutes : null];
+            }) },
           {
             title: 'EĞİTİM LİSTESİ',
             headers: ['Eğitim Adı', 'Eğitmen', 'Planlanan Tarih', 'Gerçekleşen Tarih', 'Dakika', 'Sınav', 'Durum', 'Katılımcı', 'Katılan', 'Sertifika'],

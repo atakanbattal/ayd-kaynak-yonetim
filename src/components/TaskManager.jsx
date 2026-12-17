@@ -1,3 +1,5 @@
+import { readAllRows } from '@/lib/readAllRows';
+import { monthlyTrend } from '@/lib/reportSections';
 import React, { useState, useEffect, useMemo } from 'react';
 import { DndContext, closestCorners, PointerSensor, useSensor, useSensors, useDroppable, DragOverlay } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
@@ -712,22 +714,15 @@ const TaskManager = ({ user }) => {
       toast({ title: "Detaylı görev raporu hazırlanıyor...", description: "Tüm görev verileri toplanıyor." });
 
       // Projeleri ve görevleri birlikte çek
-      const [tasksRes, projectsRes] = await Promise.all([
-        supabase
-          .from('tasks')
-          .select('*, assignee:employees(first_name, last_name, registration_number), project:projects(name, description, color)')
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('projects')
-          .select('*')
-          .order('created_at', { ascending: true })
+      const [taskRows, projectRows] = await Promise.all([
+        readAllRows(options => supabase.from('tasks')
+          .select('*, assignee:employees(first_name, last_name, registration_number), project:projects(name, description, color)', options)
+          .order('created_at', { ascending: false })),
+        readAllRows(options => supabase.from('projects').select('*', options).order('created_at'))
       ]);
 
-      if (tasksRes.error) throw tasksRes.error;
-      if (projectsRes.error) throw projectsRes.error;
-
       // Görevleri zenginleştir
-      const enrichedTasks = tasksRes.data.map(task => {
+      const enrichedTasks = taskRows.map(task => {
         const assignee = task.assignee;
         return {
           ...task,
@@ -752,7 +747,7 @@ const TaskManager = ({ user }) => {
 
       // Proje bazlı gruplama
       const tasksByProject = {};
-      projectsRes.data.forEach(project => {
+      projectRows.forEach(project => {
         tasksByProject[project.id] = filteredData.filter(t => t.project_id === project.id);
       });
       tasksByProject['no-project'] = filteredData.filter(t => !t.project_id);
@@ -816,7 +811,7 @@ const TaskManager = ({ user }) => {
       const sections = [];
 
       // 1. PROJE BAZLI GÖREV LİSTESİ
-      projectsRes.data.forEach(project => {
+      projectRows.forEach(project => {
         const projectTasks = tasksByProject[project.id] || [];
         if (projectTasks.length > 0) {
           sections.push({
@@ -854,7 +849,7 @@ const TaskManager = ({ user }) => {
 
       // 3. PROJE BAZLI ÖZET
       const projectSummaryRows = [];
-      projectsRes.data.forEach(project => {
+      projectRows.forEach(project => {
         const projectTasks = tasksByProject[project.id] || [];
         if (projectTasks.length > 0) {
           const projectTodo = projectTasks.filter(t => t.status === 'todo').length;
@@ -979,7 +974,6 @@ const TaskManager = ({ user }) => {
           headers: ['Etiket', 'Görev Sayısı', 'Oran (%)'],
           rows: Object.entries(tasksByTag)
             .sort((a, b) => b[1] - a[1])
-            .slice(0, 20)
             .map(([tag, count]) => [
               tag,
               count.toString(),
@@ -993,7 +987,7 @@ const TaskManager = ({ user }) => {
         reportId,
         filters: {
           'Toplam Görev': filteredData.length.toString(),
-          'Toplam Proje': projectsRes.data.length.toString()
+          'Toplam Proje': projectRows.length.toString()
         },
         kpiCards: [
           { title: 'Toplam Görev', value: filteredData.length.toString() },
@@ -1002,10 +996,10 @@ const TaskManager = ({ user }) => {
           { title: 'Tamamlanan Görevler', value: tasksByStatus.done.length.toString() },
           { title: 'Geciken Görevler', value: overdueTasks.length.toString() },
           { title: 'Farklı Personel', value: Object.keys(employeePerformance).length.toString() },
-          { title: 'Toplam Proje', value: projectsRes.data.length.toString() },
+          { title: 'Toplam Proje', value: projectRows.length.toString() },
           { title: 'Tamamlanma Oranı', value: filteredData.length > 0 ? `%${((tasksByStatus.done.length / filteredData.length) * 100).toFixed(1)}` : '%0' }
         ],
-        sections,
+        sections: [monthlyTrend(filteredData, t => t.created_at, 'Görev oluşturma eğilimi', 'Görev'), ...sections],
         signatureFields: [
           { title: 'Hazırlayan', name: authUser?.user_metadata?.name || 'Sistem Kullanıcısı', role: ' ' },
           { title: 'Kontrol Eden', name: '', role: '..................' },
@@ -1038,13 +1032,10 @@ const TaskManager = ({ user }) => {
       const project = projects.find(p => p.id === selectedProjectForReport);
       const projectName = project ? project.name : 'Bilinmeyen Proje';
 
-      const { data: allTasks, error: tasksError } = await supabase
-        .from('tasks')
-        .select('*, assignee:employees(first_name, last_name, registration_number), project:projects(name, description)')
+      const allTasks = await readAllRows(options => supabase.from('tasks')
+        .select('*, assignee:employees(first_name, last_name, registration_number), project:projects(name, description)', options)
         .eq('project_id', selectedProjectForReport)
-        .order('created_at', { ascending: false });
-
-      if (tasksError) throw tasksError;
+        .order('created_at', { ascending: false }));
 
       const enrichedTasks = allTasks.map(task => {
         const assignee = task.assignee;
@@ -1174,7 +1165,7 @@ const TaskManager = ({ user }) => {
           { title: 'Geciken', value: overdueTasks.length.toString() },
           { title: 'Tamamlanma Oranı', value: enrichedTasks.length > 0 ? `%${((tasksByStatus.done.length / enrichedTasks.length) * 100).toFixed(1)}` : '%0' }
         ],
-        sections,
+        sections: [monthlyTrend(enrichedTasks, t => t.created_at, 'Görev oluşturma eğilimi', 'Görev'), ...sections],
         signatureFields: [
           { title: 'Hazırlayan', name: authUser?.user_metadata?.name || 'Sistem Kullanıcısı', role: ' ' },
           { title: 'Kontrol Eden', name: '', role: '..................' },

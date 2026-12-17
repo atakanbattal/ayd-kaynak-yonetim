@@ -1,3 +1,4 @@
+import { costAtDate, annualImpact } from '@/lib/improvementImpact';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
@@ -46,9 +47,11 @@ import { useToast } from '@/components/ui/use-toast';
 import { formatCurrency, openPrintWindow, cn } from '@/lib/utils';
 import { supabase } from '@/lib/customSupabaseClient';
 import { readAllRows } from '@/lib/readAllRows';
-import { evaluatedExams } from '@/lib/trainingStats';
+import { loadManagerReport, recordCost } from '@/lib/managerReport';
+import { repairAnalysis, repairSections, repairGroups, groupSection, percent } from '@/lib/repairAnalysis';
+import { scrapPPM, monthlyTrend as monthlyReportChart } from '@/lib/reportSections';
 import { fetchAllImprovements } from '@/lib/fetchAllImprovements';
-import { format, startOfMonth, endOfMonth, subMonths, startOfYear, subYears, startOfDay, endOfDay } from 'date-fns';
+import { format, differenceInCalendarDays, subDays, startOfMonth, endOfMonth, subMonths, startOfYear, subYears, startOfDay, endOfDay } from 'date-fns';
 import { tr } from 'date-fns/locale';
 
 const CHART_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16'];
@@ -99,17 +102,9 @@ const Dashboard = ({ user }) => {
   useEffect(() => {
     const fetchData = async () => {
       const today = new Date();
-      const todayStr = today.toISOString().split('T')[0];
-
-      // Son 7 gün için tarih aralığı
-      const weekAgo = new Date(today);
-      weekAgo.setDate(weekAgo.getDate() - 7);
-      const weekAgoStr = weekAgo.toISOString().split('T')[0];
-
-      // Son 6 ay için tarih aralığı
-      const sixMonthsAgo = new Date(today);
-      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
-      const sixMonthsAgoStr = sixMonthsAgo.toISOString().split('T')[0];
+      const todayStr = format(today, 'yyyy-MM-dd');
+      const weekAgoStr = format(subDays(today, 6), 'yyyy-MM-dd');
+      const sixMonthsAgoStr = format(startOfMonth(subMonths(today, 5)), 'yyyy-MM-dd');
 
       // Bu ay başı ve sonu
       const monthStart = startOfMonth(today);
@@ -124,7 +119,6 @@ const Dashboard = ({ user }) => {
           projectImprovementsRes,
           fixtureImprovementsRes,
           productionRes,
-          weeklyProductionRes,
           monthlyProductionRes,
           wpsRes,
           trainingsRes,
@@ -135,20 +129,21 @@ const Dashboard = ({ user }) => {
           repairRecordsRes,
           employeesRes,
         ] = await Promise.all([
-          fetchAllImprovements(options => supabase.from('improvements').select('id, impact', options).eq('deleted', false)),
-          supabase.from('scenarios').select('summary, scope, scenario_date').eq('deleted', false),
-          supabase.from('project_improvements').select('annual_impact, improvement_date, subject'),
-          supabase.from('fixture_improvements').select('*'),
+          fetchAllImprovements(options => supabase.from('improvements').select('id, line_id, improvement_date, prev_time, new_time, annual_quantity, cost_snapshot', options).eq('deleted', false)),
+          readAllRows(options => supabase.from('scenarios').select('id, summary, scope, scenario_date', options).eq('deleted', false)).then(data => ({ data })),
+          readAllRows(options => supabase.from('project_improvements').select('id, annual_impact, improvement_date, subject', options)).then(data => ({ data })),
+          readAllRows(options => supabase.from('fixture_improvements').select('id', options)).then(data => ({ data })),
           supabase.from('production_records').select('quantity').eq('record_date', todayStr),
-          supabase.from('daily_production_summary').select('*').gte('production_date', weekAgoStr).lte('production_date', todayStr).order('production_date'),
-          supabase.from('daily_production_summary').select('*').gte('production_date', sixMonthsAgoStr).lte('production_date', todayStr),
+          readAllRows(options => supabase.from('daily_production_summary').select('*', options)
+            .gte('production_date', sixMonthsAgoStr).lte('production_date', todayStr),
+            ['production_date', 'production_line_id']).then(data => ({ data })),
           supabase.from('wps').select('id', { count: 'exact' }),
           readAllRows(options => supabase.from('trainings').select('*, status', options)).then(data => ({ data })),
           readAllRows(options => supabase.from('training_participants').select('*', options)).then(data => ({ data })),
-          supabase.from('tasks').select('*'),
+          readAllRows(options => supabase.from('tasks').select('id, status', options)).then(data => ({ data })),
           supabase.from('lines').select('id, name, costs').eq('deleted', false),
-          supabase.from('manual_production_records').select('*, line:lines(name, costs), operator_id').gte('record_date', monthStartStr).lte('record_date', monthEndStr),
-          supabase.from('repair_records').select('*, repair_line_id, source_line_id, operator_id').gte('record_date', monthStartStr).lte('record_date', monthEndStr),
+          readAllRows(options => supabase.from('manual_production_records').select('*', options).gte('record_date', monthStartStr).lte('record_date', monthEndStr)).then(data => ({ data })),
+          readAllRows(options => supabase.from('repair_records').select('*', options).gte('record_date', monthStartStr).lte('record_date', monthEndStr)).then(data => ({ data })),
           supabase.from('employees').select('id, first_name, last_name, registration_number, is_active').eq('is_active', true),
         ]);
 
@@ -157,7 +152,6 @@ const Dashboard = ({ user }) => {
           projectImprovements: projectImprovementsRes,
           fixtureImprovements: fixtureImprovementsRes,
           production: productionRes,
-          weeklyProduction: weeklyProductionRes,
           monthlyProduction: monthlyProductionRes,
           wps: wpsRes,
           trainings: trainingsRes,
@@ -179,32 +173,21 @@ const Dashboard = ({ user }) => {
         const participants = (participantsRes.data || []).filter(p => trainings.some(t => t.id === p.training_id && t.status !== 'İptal Edildi'));
         const tasks = tasksRes.data || [];
         const lines = linesRes.data || [];
-        const weeklyProd = weeklyProductionRes.data || [];
-        const monthlyProd = monthlyProductionRes.data || [];
+        const monthlyProd = monthlyProductionRes.data;
+        const weeklyProd = monthlyProd.filter(p => p.production_date >= weekAgoStr);
         const manualRecords = manualRecordsRes.data || [];
         const repairRecords = repairRecordsRes.data || [];
         const employeesData = employeesRes.data || [];
         setEmployees(employeesData);
 
-        // Maliyet hesaplama fonksiyonu
-        const calculateCost = (quantity, lineId, durationSeconds = 0) => {
-          const line = lines.find(l => l.id === lineId);
-          if (!line || !line.costs) return 0;
-          const costData = line.costs;
-          if (durationSeconds > 0 && costData.totalCostPerSecond) {
-            return quantity * durationSeconds * costData.totalCostPerSecond;
-          }
-          return 0;
-        };
-
         // Manuel veri takip özetleri
         const manualTotal = manualRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
         const repairTotal = repairRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
         const manualCost = manualRecords.reduce((sum, r) => {
-          return sum + calculateCost(r.quantity || 0, r.line_id, r.duration_seconds || 0);
+          return sum + recordCost(r, lines.find(l => l.id === r.line_id));
         }, 0);
         const repairCost = repairRecords.reduce((sum, r) => {
-          return sum + calculateCost(r.quantity || 0, r.repair_line_id, r.duration_seconds || 0);
+          return sum + recordCost(r, lines.find(l => l.id === r.repair_line_id));
         }, 0);
 
         // Aktif personel sayısı (bu ay kayıt giren)
@@ -248,7 +231,7 @@ const Dashboard = ({ user }) => {
             lineStats[lineName] = { quantity: 0, cost: 0 };
           }
           lineStats[lineName].quantity += r.quantity || 0;
-          lineStats[lineName].cost += calculateCost(r.quantity || 0, lineId, r.duration_seconds || 0);
+          lineStats[lineName].cost += recordCost(r, lines.find(l => l.id === lineId));
         });
         const topLinesData = Object.entries(lineStats)
           .map(([name, data]) => ({ name, ...data }))
@@ -273,8 +256,9 @@ const Dashboard = ({ user }) => {
         }
         setManualTrend(manualTrendData);
 
-        const improvementSavings = improvements.reduce((acc, i) => acc + (i.impact || 0), 0);
-        const scenarioSavings = scenarios.reduce((acc, s) => acc + (s.summary?.annualImprovement || 0), 0);
+        const getCost = (id, date) => costAtDate(lines.find(l => l.id === id), date);
+        const improvementSavings = improvements.reduce((acc, i) => acc + annualImpact(i, getCost), 0);
+        const scenarioSavings = scenarios.reduce((acc, s) => acc + (Number(s.summary?.annualImprovement) || 0), 0);
         const projectImprovementSavings = projectImprovements.reduce((acc, p) => acc + (p.annual_impact || 0), 0);
 
         const totalGrossProfit = improvementSavings + scenarioSavings + projectImprovementSavings;
@@ -303,13 +287,15 @@ const Dashboard = ({ user }) => {
         });
 
         // Haftalık üretim verileri
-        const weeklyData = weeklyProd.map(p => ({
-          date: format(new Date(p.production_date), 'dd MMM', { locale: tr }),
-          production: p.total_quantity || 0,
-          scrap: p.total_scrap || 0,
-          ppm: p.ppm || 0,
-        }));
-        setWeeklyProduction(weeklyData);
+        const weeklyData = new Map();
+        for (const row of weeklyProd) {
+          const key = row.production_date;
+          const data = weeklyData.get(key) || { date: format(new Date(key), 'dd MMM', { locale: tr }), production: 0, scrap: 0 };
+          data.production += row.total_quantity || 0;
+          data.scrap += row.total_scrap || 0;
+          weeklyData.set(key, data);
+        }
+        setWeeklyProduction([...weeklyData.values()].map(r => ({ ...r, ppm: scrapPPM(r.production, r.scrap) })));
 
         // Aylık trend verileri
         const monthlyGrouped = {};
@@ -380,7 +366,7 @@ const Dashboard = ({ user }) => {
 
   const statCards = [
     { title: 'Bu Ay Manuel Üretim', value: stats.monthlyManual.toLocaleString('tr-TR'), unit: 'adet', icon: Factory, path: '/manual-tracking', color: 'blue' },
-    { title: 'Bu Ay Tamir Üretim', value: stats.monthlyRepair.toLocaleString('tr-TR'), unit: 'adet', icon: Factory, path: '/manual-tracking', color: 'orange' },
+    { title: 'Bu Ay Tamir Adedi', value: stats.monthlyRepair.toLocaleString('tr-TR'), unit: 'adet', icon: Factory, path: '/manual-tracking#tamir', color: 'orange' },
     { title: 'Bu Ay Toplam Maliyet', value: formatCurrency(stats.monthlyCost), unit: 'Manuel+Tamir', icon: DollarSign, path: '/manual-tracking', color: 'green' },
     { title: 'Aktif Personel', value: stats.activePersonnel, unit: 'kişi', icon: Users, path: '/manual-tracking', color: 'purple' },
     { title: 'Toplam Yıllık Etki', value: formatCurrency(stats.grossProfit), unit: 'İyileştirmeler', icon: TrendingUp, path: '/improvement', color: 'teal' },
@@ -394,7 +380,7 @@ const Dashboard = ({ user }) => {
   };
 
   const handleGenerateExecutiveReport = async () => {
-    if (!reportDateRange.from || !reportDateRange.to) {
+    if (!reportDateRange.from || !reportDateRange.to || reportDateRange.from > reportDateRange.to) {
       toast({
         title: "Tarih Aralığı Seçilmeli",
         description: "Lütfen rapor için başlangıç ve bitiş tarihi seçin.",
@@ -412,76 +398,11 @@ const Dashboard = ({ user }) => {
       const dateFrom = format(startOfDay(reportDateRange.from), 'yyyy-MM-dd');
       const dateTo = format(endOfDay(reportDateRange.to), 'yyyy-MM-dd');
 
-      // TÜM VERİLERİ PARALEL OLARAK ÇEK
-      const [
-        improvements,
-        scenariosRes,
-        projectImprovementsRes,
-        fixtureImprovementsRes,
-        productionRes,
-        wpsRes,
-        trainingsRes,
-        participantsRes,
-        certificatesRes,
-        tasksRes,
-        auditLogsRes,
-        dailyProductionRes,
-        linesRes,
-        robotsRes,
-        employeesRes,
-        manualRecordsRes,
-        repairRecordsRes,
-        monthlyTotalsRes,
-        examResultsRes,
-        costItemsRes,
-        fixturesRes
-      ] = await Promise.all([
-        fetchAllImprovements(options => supabase.from('improvements')
-          .select('*, line:lines(name), robot:robots(name), responsible:employees(first_name, last_name)', options)
-          .eq('deleted', false)),
-        supabase.from('scenarios').select('*, scope, line:lines(name), robot:robots(name)').eq('deleted', false),
-        supabase.from('project_improvements').select('*'),
-        supabase.from('fixture_improvements').select('*'),
-        supabase.from('production_records').select('*, robot:robots(name), employee:employees(first_name, last_name), wps:wps(wps_code), line:lines(name)').gte('record_date', dateFrom).lte('record_date', dateTo),
-        supabase.from('wps').select('*, welding_process, welding_position, joint_type, material_1').order('created_at', { ascending: false }),
-        readAllRows(options => supabase.from('trainings').select('*, trainer:employees(first_name, last_name), status', options)).then(data => ({ data })),
-        readAllRows(options => supabase.from('training_participants').select('*, employee:employees(first_name, last_name, registration_number, department)', options)).then(data => ({ data })),
-        readAllRows(options => supabase.from('training_certificates').select('*, participant:training_participants(employee:employees(first_name, last_name))', options)).then(data => ({ data })),
-        supabase.from('tasks').select('*, assignee:employees(first_name, last_name), priority, status, due_date'),
-        supabase.from('audit_log').select('*, action, user_email, details, module').gte('created_at', dateFrom).lte('created_at', dateTo).order('created_at', { ascending: false }),
-        supabase.from('daily_production_summary').select('*, line:lines(name)').gte('production_date', dateFrom).lte('production_date', dateTo),
-        supabase.from('lines').select('*, type, second_cost').eq('deleted', false),
-        supabase.from('robots').select('*, line:lines(name)').eq('deleted', false),
-        supabase.from('employees').select('*, department, is_active, registration_number'),
-        supabase.from('manual_records').select('*, employee:employees(first_name, last_name), line:lines(name), shift').gte('record_date', dateFrom).lte('record_date', dateTo),
-        supabase.from('repair_records').select('*, employee:employees(first_name, last_name), line:lines(name), shift').gte('record_date', dateFrom).lte('record_date', dateTo),
-        supabase.from('monthly_production_totals').select('*'),
-        readAllRows(options => supabase.from('training_exam_results').select('id,training_id,percentage,status,score', options)).then(data => ({ data })),
-        supabase.from('cost_items').select('*'),
-        supabase.from('fixtures').select('*, line:lines(name), is_revised').eq('deleted', false)
-      ]);
-
-      // Verileri işle
-      const scenarios = scenariosRes.data || [];
-      const projectImprovements = projectImprovementsRes.data || [];
-      const fixtureImprovements = fixtureImprovementsRes.data || [];
-      const productionRecords = productionRes.data || [];
-      const wpsList = wpsRes.data || [];
-      const trainings = trainingsRes.data || [];
-      const participants = (participantsRes.data || []).filter(p => trainings.some(t => t.id === p.training_id && t.status !== 'İptal Edildi'));
-      const certificates = certificatesRes.data || [];
-      const tasks = tasksRes.data || [];
-      const auditLogs = auditLogsRes.data || [];
-      const dailyProduction = dailyProductionRes.data || [];
-      const lines = linesRes.data || [];
-      const robots = robotsRes.data || [];
-      const employees = employeesRes.data || [];
-      const manualRecords = manualRecordsRes.data || [];
-      const repairRecords = repairRecordsRes.data || [];
-      const monthlyTotals = monthlyTotalsRes.data || [];
-      const examResults = evaluatedExams(trainings, examResultsRes.data);
-      const costItems = costItemsRes.data || [];
-      const fixtures = fixturesRes.data || [];
+      const { improvements, scenarios, projectImprovements, fixtureImprovements, wpsList, trainings, participants,
+        certificates, tasks, auditLogs, dailyProduction, lines, robots, employees, manualRecords, repairRecords,
+        monthlyTotals, lineCounts, examResults, costItems, fixtures } = await loadManagerReport(supabase, dateFrom, dateTo,
+          startOfDay(reportDateRange.from).toISOString(), endOfDay(reportDateRange.to).toISOString());
+      const repair = repairAnalysis(repairRecords, monthlyTotals, dateFrom, dateTo, r => r.cost, lineCounts);
 
       // ============= DETAYLI ANALİZLER =============
 
@@ -523,28 +444,23 @@ const Dashboard = ({ user }) => {
         .slice(0, 10);
 
       // 2. OPERASYON AZALTMA DETAYLI ANALİZ
-      const scenarioSavings = scenarios.reduce((acc, s) => acc + (s.summary?.annualImprovement || 0), 0);
-      const totalTimeSavingScenarios = scenarios.reduce((acc, s) => acc + (s.summary?.totalTimeSaving || 0), 0);
+      const scenarioSavings = scenarios.reduce((acc, s) => acc + (Number(s.summary?.annualImprovement) || 0), 0);
+      const totalTimeSavingScenarios = scenarios.reduce((acc, s) => acc + (Number(s.summary?.timeDiff) || 0), 0);
 
       // Senaryo bazlı hat analizi
       const scenariosByLine = scenarios.reduce((acc, s) => {
         const lineName = s.line?.name || 'Belirtilmemiş';
         if (!acc[lineName]) acc[lineName] = { count: 0, impact: 0, timeSaving: 0 };
         acc[lineName].count++;
-        acc[lineName].impact += s.summary?.annualImprovement || 0;
-        acc[lineName].timeSaving += s.summary?.totalTimeSaving || 0;
+        acc[lineName].impact += Number(s.summary?.annualImprovement) || 0;
+        acc[lineName].timeSaving += Number(s.summary?.timeDiff) || 0;
         return acc;
       }, {});
 
       // 3. PROJE BAZLI İYİLEŞTİRME DETAYLI ANALİZ
       const projectImprovementSavings = projectImprovements.reduce((acc, p) => acc + (Number(p.annual_impact) || 0), 0);
       const totalProjectCost = projectImprovements.reduce((acc, p) => acc + (Number(p.improvement_cost) || 0), 0);
-      const totalProjectROI = projectImprovements.reduce((acc, p) => {
-        const cost = Number(p.improvement_cost) || 0;
-        const impact = Number(p.annual_impact) || 0;
-        return acc + (cost > 0 ? ((impact - cost) / cost) * 100 : 0);
-      }, 0);
-      const avgProjectROI = projectImprovements.length > 0 ? totalProjectROI / projectImprovements.length : 0;
+      const projectROI = totalProjectCost ? (projectImprovementSavings - totalProjectCost) * 100 / totalProjectCost : null;
 
       // Top 5 proje
       const top5Projects = [...projectImprovements]
@@ -559,7 +475,7 @@ const Dashboard = ({ user }) => {
         return acc;
       }, {});
 
-      const fixturesWithImage = fixtureImprovements.filter(f => f.image_url).length;
+      const fixturesWithImage = fixtureImprovements.filter(f => f.before_image || f.after_image).length;
 
       // 5. MANUEL VERİ TAKİP DETAYLI ANALİZ
       const totalManualQuantity = manualRecords.reduce((acc, r) => acc + (Number(r.quantity) || 0), 0);
@@ -606,22 +522,18 @@ const Dashboard = ({ user }) => {
       const totalScrap = dailyProduction.reduce((acc, p) => acc + (p.total_scrap || 0), 0);
       const totalProductionCost = dailyProduction.reduce((acc, p) => acc + (p.total_production_cost || 0), 0);
       const totalScrapCost = dailyProduction.reduce((acc, p) => acc + (p.total_scrap_cost || 0), 0);
-      const avgPPM = dailyProduction.length > 0
-        ? dailyProduction.reduce((acc, p) => acc + (p.ppm || 0), 0) / dailyProduction.length
-        : 0;
+      const avgPPM = scrapPPM(totalProduction, totalScrap);
 
       // Hat bazlı üretim
       const productionByLine = dailyProduction.reduce((acc, p) => {
         const lineName = p.line?.name || lines.find(l => l.id === p.production_line_id)?.name || 'Bilinmeyen Hat';
         if (!acc[lineName]) {
-          acc[lineName] = { quantity: 0, scrap: 0, cost: 0, scrapCost: 0, ppmSum: 0, days: 0 };
+          acc[lineName] = { quantity: 0, scrap: 0, cost: 0, scrapCost: 0 };
         }
         acc[lineName].quantity += p.total_quantity || 0;
         acc[lineName].scrap += p.total_scrap || 0;
         acc[lineName].cost += p.total_production_cost || 0;
         acc[lineName].scrapCost += p.total_scrap_cost || 0;
-        acc[lineName].ppmSum += p.ppm || 0;
-        acc[lineName].days++;
         return acc;
       }, {});
 
@@ -632,7 +544,7 @@ const Dashboard = ({ user }) => {
 
       // En düşük PPM hatları (en iyi kalite)
       const bestQualityLines = Object.entries(productionByLine)
-        .map(([name, data]) => ({ name, avgPPM: data.days > 0 ? data.ppmSum / data.days : 0, ...data }))
+        .map(([name, data]) => ({ name, avgPPM: scrapPPM(data.quantity, data.scrap) ?? 0, ...data }))
         .filter(l => l.quantity > 0)
         .sort((a, b) => a.avgPPM - b.avgPPM)
         .slice(0, 5);
@@ -653,7 +565,7 @@ const Dashboard = ({ user }) => {
 
       // Pozisyon bazlı WPS dağılımı
       const wpsByPosition = wpsList.reduce((acc, w) => {
-        const position = w.welding_position || 'Belirtilmemiş';
+        const position = w.position || 'Belirtilmemiş';
         if (!acc[position]) acc[position] = 0;
         acc[position]++;
         return acc;
@@ -661,7 +573,7 @@ const Dashboard = ({ user }) => {
 
       // Malzeme bazlı WPS dağılımı
       const wpsByMaterial = wpsList.reduce((acc, w) => {
-        const material = w.material_1 || 'Belirtilmemiş';
+        const material = w.part1?.material_type || 'Belirtilmemiş';
         if (!acc[material]) acc[material] = 0;
         acc[material]++;
         return acc;
@@ -727,14 +639,14 @@ const Dashboard = ({ user }) => {
       }, {});
 
       const auditByUser = auditLogs.reduce((acc, log) => {
-        const user = log.user_email || 'Belirtilmemiş';
+        const user = log.user_name || 'Belirtilmemiş';
         if (!acc[user]) acc[user] = 0;
         acc[user]++;
         return acc;
       }, {});
 
       const auditByModule = auditLogs.reduce((acc, log) => {
-        const module = log.module || 'Belirtilmemiş';
+        const module = log.action?.split('_').slice(1).join(' ') || 'Belirtilmemiş';
         if (!acc[module]) acc[module] = 0;
         acc[module]++;
         return acc;
@@ -745,7 +657,6 @@ const Dashboard = ({ user }) => {
       const kayakLines = lines.filter(l => l.type === 'kaynak').length;
       const montajLines = lines.filter(l => l.type === 'montaj').length;
 
-      const revisedFixtures = fixtures.filter(f => f.is_revised).length;
       const totalFixtures = fixtures.length;
 
       // Departman bazlı personel dağılımı
@@ -763,18 +674,23 @@ const Dashboard = ({ user }) => {
 
       // ============= RAPOR VERİSİNİ HAZIRLA =============
       const reportId = `RPR-EXEC-${format(today, 'yyyyMMdd')}-${Math.floor(1000 + Math.random() * 9000)}`;
-      const totalDays = Math.ceil((reportDateRange.to - reportDateRange.from) / (1000 * 60 * 60 * 24)) + 1;
+      const totalDays = differenceInCalendarDays(reportDateRange.to, reportDateRange.from) + 1;
 
       const reportData = {
         title: 'KAPSAMLI YÖNETİCİ RAPORU',
+        landscape: true,
         reportId,
         filters: {
           'Rapor Dönemi': `${format(reportDateRange.from, 'dd.MM.yyyy', { locale: tr })} - ${format(reportDateRange.to, 'dd.MM.yyyy', { locale: tr })}`,
           'Rapor Tarihi': format(today, 'dd.MM.yyyy HH:mm', { locale: tr }),
           'Hazırlayan': user?.user_metadata?.name || user?.email || 'Sistem',
+          'Kapsam': 'Görevlerde oluşturma tarihi esas alınır. Personel ve ana veri göstergeleri günceldir. Tamir oranının paydası aylık üretim girişleridir.',
           'Toplam Gün Sayısı': totalDays + ' gün'
         },
         kpiCards: [
+          { title: 'Tamir / üretim', value: percent(repair.rate) },
+          { title: 'Orana dahil tamir', value: repair.covered.toLocaleString('tr-TR') },
+          { title: 'Orana dahil aylık üretim', value: repair.production.toLocaleString('tr-TR') },
           // TOPLAM ETKİ
           { title: 'TOPLAM YILLIK ETKİ', value: formatCurrency(totalGrossProfit) },
           { title: 'Net Kazanç (Proje Sonrası)', value: formatCurrency(totalGrossProfit - totalProjectCost) },
@@ -783,19 +699,19 @@ const Dashboard = ({ user }) => {
           { title: 'Sürekli İyileştirme Etkisi', value: formatCurrency(improvementSavings) },
           { title: 'Operasyon Azaltma Etkisi', value: formatCurrency(scenarioSavings) },
           { title: 'Proje Bazlı Etki', value: formatCurrency(projectImprovementSavings) },
-          { title: 'Ortalama Proje ROI', value: `%${avgProjectROI.toFixed(1)}` },
+          { title: 'Proje yatırım getirisi', value: percent(projectROI) },
 
           // ÜRETİM ÖZETİ
-          { title: 'Toplam Üretim', value: totalProduction.toLocaleString('tr-TR') + ' adet' },
+          { title: 'Parça maliyet kayıtlarında üretim', value: totalProduction.toLocaleString('tr-TR') + ' adet' },
           { title: 'Toplam Hurda', value: totalScrap.toLocaleString('tr-TR') + ' adet' },
-          { title: 'Ortalama PPM', value: Math.round(avgPPM).toString() },
+          { title: 'Ağırlıklı PPM', value: avgPPM == null ? '—' : Math.round(avgPPM).toString() },
           { title: 'Üretim Maliyeti', value: formatCurrency(totalProductionCost) },
           { title: 'Hurda Maliyeti', value: formatCurrency(totalScrapCost) },
           { title: 'Günlük Ortalama Üretim', value: (totalDays > 0 ? Math.round(totalProduction / totalDays) : 0).toLocaleString('tr-TR') + ' adet' },
 
           // MANUEL VERİ ÖZETİ
           { title: 'Manuel Üretim', value: totalManualQuantity.toLocaleString('tr-TR') + ' adet' },
-          { title: 'Tamir Üretim', value: totalRepairQuantity.toLocaleString('tr-TR') + ' adet' },
+          { title: 'Tamir Adedi', value: totalRepairQuantity.toLocaleString('tr-TR') + ' adet' },
           { title: 'Manuel Maliyet', value: formatCurrency(totalManualCost) },
           { title: 'Tamir Maliyet', value: formatCurrency(totalRepairCost) },
           { title: 'Manuel+Tamir Toplam', value: (totalManualQuantity + totalRepairQuantity).toLocaleString('tr-TR') + ' adet' },
@@ -838,10 +754,12 @@ const Dashboard = ({ user }) => {
           { title: 'Aktif Robot', value: robots.length + ' adet' },
           { title: 'Aktif Personel', value: activeEmployees + ' kişi' },
           { title: 'Toplam Fikstür', value: totalFixtures + ' adet' },
-          { title: 'Revize Fikstür', value: revisedFixtures + ' adet' },
           { title: 'Maliyet Kalemi', value: costItems.length + ' adet' }
         ],
         sections: [
+          ...repairSections(repair),
+          groupSection('Kaynak hatlara göre tamir', repairGroups(repairRecords, r => r.source, r => r.cost)),
+          monthlyReportChart(improvements, r => r.improvement_date, 'Aya göre sürekli iyileştirme etkisi', 'Yıllık etki', r => r.impact, 'currency'),
           // BÖLÜM 1: İYİLEŞTİRME DETAYLARI
           {
             title: 'SÜREKLİ İYİLEŞTİRME DETAYLI ANALİZ',
@@ -891,7 +809,7 @@ const Dashboard = ({ user }) => {
               headers: ['#', 'Açıklama', 'Hat', 'Tip', 'Yıllık Etki (₺)'],
               rows: top10Improvements.map((imp, idx) => [
                 (idx + 1).toString(),
-                (imp.description || '-').substring(0, 50),
+                imp.description || '-',
                 imp.line?.name || '-',
                 imp.type || '-',
                 formatCurrency(imp.impact || 0)
@@ -925,11 +843,11 @@ const Dashboard = ({ user }) => {
                 const impact = Number(p.annual_impact) || 0;
                 const roi = cost > 0 ? ((impact - cost) / cost) * 100 : 0;
                 return [
-                  (p.subject || '-').substring(0, 40),
+                  p.subject || '-',
                   formatCurrency(cost),
                   formatCurrency(impact),
                   formatCurrency(impact - cost),
-                  `%${roi.toFixed(1)}`
+                  cost ? percent(roi) : '—'
                 ];
               })
             }
@@ -986,7 +904,7 @@ const Dashboard = ({ user }) => {
                 line,
                 data.quantity.toLocaleString('tr-TR') + ' adet',
                 data.scrap.toLocaleString('tr-TR') + ' adet',
-                (data.days > 0 ? (data.ppmSum / data.days) : 0).toFixed(0),
+                (scrapPPM(data.quantity, data.scrap) ?? 0).toFixed(0),
                 formatCurrency(data.cost)
               ])
             }
@@ -1000,7 +918,7 @@ const Dashboard = ({ user }) => {
                 line.avgPPM.toFixed(0),
                 line.quantity.toLocaleString('tr-TR') + ' adet',
                 line.scrap.toLocaleString('tr-TR') + ' adet',
-                ((1 - (line.scrap / (line.quantity || 1))) * 100).toFixed(2) + '%'
+                ((1 - (line.scrap / (line.quantity + line.scrap))) * 100).toFixed(2) + '%'
               ])
             }
           },
@@ -1156,10 +1074,6 @@ const Dashboard = ({ user }) => {
       };
 
       await openPrintWindow(reportData, toast);
-      toast({
-        title: "Kapsamlı rapor oluşturuldu!",
-        description: `${reportData.kpiCards.length} KPI, ${reportData.sections.length} detaylı analiz bölümü içeren rapor hazır.`
-      });
     } catch (error) {
       console.error('Rapor oluşturma hatası:', error);
       toast({
@@ -1264,7 +1178,7 @@ const Dashboard = ({ user }) => {
                   <p className="text-xs text-blue-700 mt-1">{stats.totalManualRecords} kayıt</p>
                 </div>
                 <div className="p-4 bg-orange-50 rounded-lg">
-                  <p className="text-sm text-orange-600 font-medium">Tamir Üretim</p>
+                  <p className="text-sm text-orange-600 font-medium">Tamir Adedi</p>
                   <p className="text-2xl font-bold text-orange-900">{stats.monthlyRepair.toLocaleString('tr-TR')}</p>
                   <p className="text-xs text-orange-700 mt-1">{stats.totalRepairRecords} kayıt</p>
                 </div>
@@ -1633,7 +1547,7 @@ const Dashboard = ({ user }) => {
                   <strong>Seçilen Dönem:</strong> {format(reportDateRange.from, "dd MMMM yyyy", { locale: tr })} - {format(reportDateRange.to, "dd MMMM yyyy", { locale: tr })}
                 </p>
                 <p className="text-xs text-blue-700 mt-1">
-                  Toplam {Math.ceil((reportDateRange.to - reportDateRange.from) / (1000 * 60 * 60 * 24)) + 1} günlük veri raporlanacak.
+                  Toplam {differenceInCalendarDays(reportDateRange.to, reportDateRange.from) + 1} günlük veri raporlanacak.
                 </p>
               </div>
             )}

@@ -1,3 +1,5 @@
+import { monthlyTrend } from '@/lib/reportSections';
+import { readAllRows } from '@/lib/readAllRows';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Lightbulb, Plus, Edit, Trash2, Save, FileText, Search, Upload, X, Paperclip, Download } from 'lucide-react';
@@ -169,12 +171,8 @@ const ProjectImprovement = () => {
     try {
       toast({ title: "Detaylı proje iyileştirme raporu hazırlanıyor...", description: "Tüm proje verileri toplanıyor." });
 
-      const { data: allProjects, error } = await supabase
-        .from('project_improvements')
-        .select('*')
-        .order('improvement_date', { ascending: false });
-
-      if (error) throw error;
+      const allProjects = await readAllRows(options => supabase.from('project_improvements')
+        .select('*', options).order('improvement_date', { ascending: false }));
 
       const filteredData = allProjects.filter(p => {
         const searchMatch = !searchTerm ||
@@ -185,18 +183,14 @@ const ProjectImprovement = () => {
 
       const totalAnnualImpact = filteredData.reduce((sum, p) => sum + (p.annual_impact || 0), 0);
       const totalInvestment = filteredData.reduce((sum, p) => sum + (p.improvement_cost || 0), 0);
-      const avgROI = filteredData.length > 0
-        ? filteredData.reduce((sum, p) => {
-          const roi = p.improvement_cost > 0 ? ((p.annual_impact - p.improvement_cost) / p.improvement_cost) * 100 : 0;
-          return sum + roi;
-        }, 0) / filteredData.length
-        : 0;
+      const roiTotal = totalInvestment > 0 ? (totalAnnualImpact - totalInvestment) * 100 / totalInvestment : null;
 
       const reportId = `RPR-PROJECT-DET-${format(new Date(), 'yyyyMMdd')}-${Math.floor(1000 + Math.random() * 9000)}`;
       const reportData = {
         title: 'Proje Bazlı İyileştirmeler - Detaylı Rapor',
         reportId,
         filters: {
+          'Arama': searchTerm || 'Tümü',
           'Toplam Proje Sayısı': filteredData.length.toString()
         },
         kpiCards: [
@@ -204,8 +198,14 @@ const ProjectImprovement = () => {
           { title: 'Toplam Yıllık Kazanç', value: formatCurrency(totalAnnualImpact) },
           { title: 'Toplam İyileştirme Maliyeti', value: formatCurrency(totalInvestment) },
           { title: 'Net Kazanç', value: formatCurrency(totalAnnualImpact - totalInvestment) },
-          { title: 'Ortalama ROI', value: `${avgROI.toFixed(2)}%` },
+          { title: 'Toplam yatırım getirisi', value: roiTotal == null ? '—' : roiTotal.toFixed(2) + '%' },
           { title: 'Ortalama Proje Kazancı', value: formatCurrency(filteredData.length > 0 ? totalAnnualImpact / filteredData.length : 0) }
+        ],
+        sections: [
+          monthlyTrend(filteredData, p => p.improvement_date, 'Aylık proje etkisi', 'Yıllık kazanç', p => p.annual_impact, 'currency'),
+          { title: 'Yatırım analizi', headers: ['Proje', 'Yıllık net kazanç (₺)', 'Geri ödeme (ay)', 'Yatırım (₺)'],
+            rows: filteredData.map(p => [p.subject, Number(p.annual_impact) - Number(p.improvement_cost),
+              p.annual_impact > 0 && p.improvement_cost > 0 ? Number((12 * p.improvement_cost / p.annual_impact).toFixed(2)) : null, p.improvement_cost]) }
         ],
         tableData: {
           headers: ['Tarih', 'Proje Konusu', 'Açıklama', 'Önceki Maliyet', 'Mevcut Maliyet', 'Yıllık Kazanç', 'İyileştirme Maliyeti', 'ROI'],
@@ -214,12 +214,12 @@ const ProjectImprovement = () => {
             return [
               format(new Date(p.improvement_date), 'dd.MM.yyyy', { locale: tr }),
               p.subject || '-',
-              p.description ? (p.description.length > 50 ? p.description.substring(0, 50) + '...' : p.description) : '-',
+              p.description || '-',
               formatCurrency(p.previous_cost || 0),
               formatCurrency(p.current_cost || 0),
               formatCurrency(p.annual_impact || 0),
               formatCurrency(p.improvement_cost || 0),
-              `${roi.toFixed(2)}%`
+              p.improvement_cost > 0 ? roi.toFixed(2) + '%' : '—'
             ];
           })
         },

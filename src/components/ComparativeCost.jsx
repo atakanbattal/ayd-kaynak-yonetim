@@ -1,3 +1,5 @@
+import { monthlyTrend } from '@/lib/reportSections';
+import { readAllRows } from '@/lib/readAllRows';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { TrendingUp, GitCompare, Save, Trash2, Info, FileText, AlertTriangle, Calendar as CalendarIcon, Plus, Edit, Factory, Bot, Paperclip, Upload, X, Download, BarChart3 } from 'lucide-react';
@@ -261,16 +263,15 @@ const ComparativeCost = () => {
           ? format(endOfDay(filters.date.to), 'yyyy-MM-dd')
           : format(endOfMonth(new Date()), 'yyyy-MM-dd');
 
-      let query = supabase.from('scenarios').select('*').eq('deleted', false);
-      if (dateFrom && dateTo) {
-        query = query.gte('scenario_date', dateFrom).lte('scenario_date', dateTo);
-      }
-      const { data: allScenarios } = await query;
+      const allScenarios = await readAllRows(options => {
+        const query = supabase.from('scenarios').select('*', options).eq('deleted', false);
+        return dateFrom && dateTo ? query.gte('scenario_date', dateFrom).lte('scenario_date', dateTo) : query;
+      });
 
       const filteredData = (allScenarios || []).filter(s => {
         const lineMatch = filters.lines.length === 0 || (s.scope && filters.lines.includes(s.scope.line_id));
         const robotMatch = filters.robots.length === 0 || (s.scope && s.scope.robot_id && filters.robots.includes(s.scope.robot_id));
-        const partMatch = !filters.partCode || (s.scope && s.scope.part_code.toLowerCase().includes(filters.partCode.toLowerCase()));
+        const partMatch = !filters.partCode || (s.scope && s.scope.part_code?.toLowerCase().includes(filters.partCode.toLowerCase()));
         return lineMatch && robotMatch && partMatch;
       });
 
@@ -358,6 +359,10 @@ const ComparativeCost = () => {
           { title: 'Farklı Hat Sayısı', value: Object.keys(byLine).length.toString() },
           { title: 'Farklı Parça Sayısı', value: Object.keys(byPart).length.toString() },
           { title: 'Farklı Robot Sayısı', value: Object.keys(byRobot).length.toString() }
+        ],
+        sections: [
+          monthlyTrend(filteredData, s => s.scenario_date, 'Senaryo tarihine göre yıllık etki', 'Yıllık kazanç', s => s.summary?.annualImprovement, 'currency'),
+          monthlyTrend(filteredData, s => s.scenario_date, 'Aylık süre kazanımı', 'Saniye', s => s.summary?.timeDiff)
         ],
         tableData: {
           headers: ['Kayıt Adı', 'Tarih', 'Hat', 'Robot', 'Parça Kodu', 'Önce (sn)', 'Sonra (sn)', 'Kazanç (sn)', 'Yıllık Etki (₺)', 'Durum'],
@@ -467,7 +472,7 @@ const ComparativeCost = () => {
       if (s.deleted) return false;
       const lineMatch = filters.lines.length === 0 || (s.scope && filters.lines.includes(s.scope.line_id));
       const robotMatch = filters.robots.length === 0 || (s.scope && s.scope.robot_id && filters.robots.includes(s.scope.robot_id));
-      const partMatch = !filters.partCode || (s.scope && s.scope.part_code.toLowerCase().includes(filters.partCode.toLowerCase()));
+      const partMatch = !filters.partCode || (s.scope && s.scope.part_code?.toLowerCase().includes(filters.partCode.toLowerCase()));
 
       if (filters.quickSelect === 'allTime') return lineMatch && robotMatch && partMatch;
 

@@ -1,3 +1,5 @@
+import { monthlyTrend } from '@/lib/reportSections';
+import { readAllRows } from '@/lib/readAllRows';
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Factory, Plus, Clock, Trash2, Download, Save } from 'lucide-react';
@@ -51,14 +53,24 @@ const ProductionTracking = () => {
   const [operators, setOperators] = useState([]);
   const [wpsList, setWpsList] = useState([]);
 
+  const loadRecords = async (robotList, people, procedures) => {
+    const rows = await readAllRows(options => supabase.from('production_records').select('*', options).order('record_date', { ascending: false }));
+    return rows.map(r => ({ ...r, robots: robotList.find(x => x.id === r.robot_id),
+      employees: people.find(x => x.id === r.operator_id), wps: procedures.find(x => x.id === r.wps_id) }));
+  };
+
   const fetchData = async () => {
-    setRobots((await supabase.from('robots').select('*')).data || []);
-    setFixtures((await supabase.from('fixtures').select('*')).data || []);
-    setOperators((await supabase.from('employees').select('*')).data || []);
-    setWpsList((await supabase.from('wps').select('*')).data || []);
-    const { data, error } = await supabase.from('production_records').select('*, robots(name), employees(first_name, last_name), wps(wps_code)');
-    if (error) console.error("Error fetching production records:", error);
-    else setProductionRecords(data);
+    try {
+      const [machines, tools, people, procedures] = await Promise.all(['robots', 'fixtures', 'employees', 'wps'].map(
+        table => readAllRows(options => supabase.from(table).select('*', options))));
+      setRobots(machines);
+      setFixtures(tools);
+      setOperators(people);
+      setWpsList(procedures);
+      setProductionRecords(await loadRecords(machines, people, procedures));
+    } catch (error) {
+      toast({ title: "Üretim kayıtları yüklenemedi", description: error.message, variant: "destructive" });
+    }
   };
 
   useEffect(() => {
@@ -107,12 +119,7 @@ const ProductionTracking = () => {
     try {
       toast({ title: "Detaylı üretim raporu hazırlanıyor...", description: "Tüm üretim verileri toplanıyor." });
 
-      const { data: allRecords, error } = await supabase
-        .from('production_records')
-        .select('*, robots(name), employees(first_name, last_name), wps(wps_code)')
-        .order('record_date', { ascending: false });
-
-      if (error) throw error;
+      const allRecords = await loadRecords(robots, operators, wpsList);
 
       // Filtreleme uygula
       let filteredData = allRecords || [];
@@ -180,10 +187,11 @@ const ProductionTracking = () => {
           { title: 'Ortalama Kayıt Başı Üretim', value: filteredData.length > 0 ? Math.round(totalQuantity / filteredData.length).toLocaleString('tr-TR') : '0' }
         ],
         sections: [
+          monthlyTrend(filteredData, r => r.record_date, 'Aylık üretim', 'Adet', r => r.quantity),
           {
             title: 'ÜRETİM KAYITLARI',
             headers: ['Tarih', 'Saat', 'Vardiya', 'Parça Kodu', 'Adet', 'Robot', 'Operatör', 'WPS'],
-            rows: filteredData.slice(0, 100).map(r => [
+            rows: filteredData.map(r => [
               r.record_date ? format(new Date(r.record_date), 'dd.MM.yyyy', { locale: tr }) : '-',
               r.record_time || '-',
               getShiftLabel(r.shift),
@@ -199,7 +207,6 @@ const ProductionTracking = () => {
             headers: ['Parça Kodu', 'Toplam Üretim', 'Kayıt Sayısı', 'Ortalama'],
             rows: Object.entries(byPartCode)
               .sort((a, b) => b[1].quantity - a[1].quantity)
-              .slice(0, 20)
               .map(([partCode, data]) => [
                 partCode,
                 data.quantity.toLocaleString('tr-TR'),

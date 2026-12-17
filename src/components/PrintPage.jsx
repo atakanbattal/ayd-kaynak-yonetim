@@ -1,3 +1,4 @@
+import { downloadReport } from '@/lib/reportWorkbook';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '@/lib/customSupabaseClient';
@@ -538,7 +539,7 @@ const GeneralReportLayout = ({ reportData }) => {
     }
 
     if (formatType === 'percent') {
-      return `%${numericValue.toFixed(2)}`;
+      return '%' + numericValue.toLocaleString('tr-TR', { maximumFractionDigits: 3 });
     }
 
     return numericValue.toLocaleString('tr-TR');
@@ -585,7 +586,7 @@ const GeneralReportLayout = ({ reportData }) => {
                 tickLine={false}
                 angle={xAxisAngle}
                 textAnchor={xAxisAngle ? 'end' : 'middle'}
-                interval={0}
+                interval={data.length > 15 ? 'preserveStartEnd' : 0}
                 height={xAxisHeight}
               />
               <YAxis
@@ -597,7 +598,7 @@ const GeneralReportLayout = ({ reportData }) => {
               />
               <Tooltip contentStyle={{ fontSize: '10px', borderRadius: '4px' }} formatter={tooltipFormatter} />
               <Legend wrapperStyle={{ fontSize: '9px' }} />
-              {bars.length > 0 ? bars.map((bar, idx) => <Bar key={idx} dataKey={bar.key} name={bar.name} fill={bar.color || colors[idx % colors.length]} />) : <Bar dataKey={dataKey} fill={colors[0]} />}
+              {bars.length > 0 ? bars.map((bar, idx) => <Bar isAnimationActive={false} key={idx} dataKey={bar.key} name={bar.name} fill={bar.color || colors[idx % colors.length]} />) : <Bar isAnimationActive={false} dataKey={dataKey} fill={colors[0]} />}
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -616,7 +617,7 @@ const GeneralReportLayout = ({ reportData }) => {
                 tickLine={false}
                 angle={xAxisAngle}
                 textAnchor={xAxisAngle ? 'end' : 'middle'}
-                interval={0}
+                interval={data.length > 15 ? 'preserveStartEnd' : 0}
                 height={xAxisHeight}
               />
               <YAxis
@@ -631,15 +632,17 @@ const GeneralReportLayout = ({ reportData }) => {
               {lines.length > 0 ? lines.map((line, idx) => (
                 <Line
                   key={idx}
-                  type="monotone"
+                  type="linear"
+                  isAnimationActive={false}
+                  connectNulls={false}
                   dataKey={line.key}
                   name={line.name}
                   stroke={line.color || colors[idx % colors.length]}
                   strokeWidth={2}
-                  dot={data.length <= 4 ? { r: 3 } : false}
+                  dot={data.length <= 36 ? { r: 3 } : false}
                   activeDot={data.length <= 4 ? { r: 4 } : false}
                 />
-              )) : <Line type="monotone" dataKey={dataKey} stroke={colors[0]} strokeWidth={2} dot={data.length <= 4 ? { r: 3 } : false} />}
+              )) : <Line type="monotone" dataKey={dataKey} stroke={colors[0]} strokeWidth={2} dot={data.length <= 36 ? { r: 3 } : false} />}
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -650,7 +653,7 @@ const GeneralReportLayout = ({ reportData }) => {
         <div style={{ width: '100%', height }}>
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
-              <Pie
+              <Pie isAnimationActive={false}
                 data={data}
                 cx="50%"
                 cy="50%"
@@ -764,7 +767,7 @@ const GeneralReportLayout = ({ reportData }) => {
     let dataRowIndex = 0;
 
     return (
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: compact ? '7pt' : '8pt', tableLayout: columnWidths ? 'fixed' : 'auto' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: compact ? '7pt' : '8pt', tableLayout: columnWidths || headers.length > 7 ? 'fixed' : 'auto' }}>
         <colgroup>
           {headers.map((_, i) => (
             <col key={i} style={{ width: columnWidths && columnWidths[i] ? columnWidths[i] : undefined }} />
@@ -828,7 +831,7 @@ const GeneralReportLayout = ({ reportData }) => {
             }
 
             // Section header detection
-            const isSectionHeader = row.length > 0 && typeof row[0] === 'string' &&
+            const isSectionHeader = row.length > 0 && row.slice(1).every(c => !c) && typeof row[0] === 'string' &&
               (row[0].includes('TOP') || row[0].includes('BOTTOM') || row[0].includes('BAZLI') ||
                row[0].includes('ANALİZ') || row[0].includes('ÖZET'));
 
@@ -859,13 +862,13 @@ const GeneralReportLayout = ({ reportData }) => {
               }}>
                 {row.map((cell, cellIdx) => {
                   const isObjectCell = cell && typeof cell === 'object' && !Array.isArray(cell);
-                  const cellValue = isObjectCell ? (cell.value ?? '-') : cell;
+                  const cellValue = isObjectCell ? (cell.value ?? '—') : typeof cell === 'number' ? cell.toLocaleString('tr-TR', { maximumFractionDigits: 4 }) : cell ?? '—';
                   const cellStyleOverride = isObjectCell && cell.style ? cell.style : {};
                   const badgeStyle = isObjectCell && cell.badge ? cell.badge : null;
                   const isWrap = wrapColumns.includes(cellIdx);
                   const isNoTruncate = noTruncateColumns.includes(cellIdx);
                   const isRightAlign = rightAlignColumns.includes(cellIdx);
-                  const allowWrap = isWrap || isNoTruncate;
+                  const allowWrap = isWrap || isNoTruncate || typeof cellValue === 'string';
                   const isFirstCol = cellIdx === 0;
                   const isLastCol = cellIdx === row.length - 1;
                   return (
@@ -938,8 +941,9 @@ const GeneralReportLayout = ({ reportData }) => {
           border: '1px solid #e2e8f0'
         }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center' }}>
+            {reportData.generatedAt && <span className="text-xs text-slate-600">Veri zamanı {new Date(reportData.generatedAt).toLocaleString('tr-TR')}</span>}
             {Object.entries(reportData.filters).map(([key, value]) => {
-            if (key === 'Rapor Tarihi') return null;
+            if (key === 'Rapor Tarihi' && reportData.generatedAt) return null;
             return (
                 <div key={key} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <span style={{ fontSize: '8pt', fontWeight: '600', color: '#475569', textTransform: 'uppercase' }}>{key}:</span>
@@ -1043,7 +1047,7 @@ const GeneralReportLayout = ({ reportData }) => {
       {reportData.sections && reportData.sections.length > 0 && (
         <section style={{ marginBottom: '20px' }}>
           <h2 style={{ fontSize: '10pt', fontWeight: '700', color: COLORS.primary, margin: '0 0 14px 0', paddingBottom: '8px', borderBottom: `3px solid ${COLORS.primary}`, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Detaylı Analiz</h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className="report-blocks" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             {renderSectionBlocks(reportData.sections)}
           </div>
         </section>
@@ -1085,7 +1089,16 @@ const PrintPage = () => {
   const [searchParams] = useSearchParams();
   const snapshotId = searchParams.get('snapshot_id');
   const landscapeFromUrl = new URLSearchParams(window.location.search).get('landscape') === '1';
-  const [reportContent, setReportContent] = useState(null);
+  const [original, setReportContent] = useState(null);
+  const [section, setSection] = useState('all');
+  const reportContent = React.useMemo(() => {
+    if (!original || section === 'all') return original;
+    const chosen = original.sections?.[Number(section)];
+    const rows = section === 'rows';
+    const label = chosen?.title || (rows ? 'Detaylı veriler' : 'Özet');
+    return { ...original, sections: chosen ? [chosen] : [], tableData: rows ? original.tableData : null,
+      filters: { ...original.filters, 'Çıktı kapsamı': label } };
+  }, [original, section]);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isPrintReady, setIsPrintReady] = useState(false);
@@ -1258,7 +1271,16 @@ const PrintPage = () => {
 
   return (
     <>
-      <div className="print-controls no-print fixed top-4 right-4 z-[9999] flex flex-col gap-2 rounded-lg border border-slate-200 bg-white/95 p-2 shadow-lg backdrop-blur-sm">
+      <div className="print-controls no-print sticky top-0 z-[9999] flex flex-wrap items-center justify-center gap-2 border-b border-slate-200 bg-white/95 p-2 shadow-sm backdrop-blur-sm">
+        {!original.certificateData && !original.wpsData && !original.examData && <>
+          {(original.sections?.length > 0 || original.tableData) && <select aria-label="Çıktı kapsamı" value={section} onChange={e => setSection(e.target.value)} className="max-w-[80vw] sm:max-w-xs h-10 px-3 rounded-md border text-sm bg-white">
+            <option value="all">Tüm rapor</option>
+            {!!original.kpiCards?.length && <option value="summary">Yalnızca özet</option>}
+            {original.sections?.map((s,i) => <option key={i} value={i}>{i+1}. {s.title}{s.tableData ? ' (' + s.tableData.rows.length + ')' : ''}</option>)}
+            {original.tableData && <option value="rows">Detaylı veriler ({original.tableData.rows.length})</option>}
+          </select>}
+          <Button variant="outline" onClick={() => downloadReport(reportContent)}><Download className="mr-2 h-4 w-4"/>Excel indir</Button>
+        </>}
         <Button onClick={triggerPrint} disabled={loading || !reportContent || !isPrintReady || isPreparingPrint}>
           <Printer className="mr-2 h-4 w-4" />
           {isPreparingPrint ? 'Hazırlanıyor...' : 'Yazdır'}
@@ -1317,6 +1339,9 @@ const PrintPage = () => {
             font-size: 10pt;
           }
           .no-print { display: none !important; }
+          .report-blocks { display: block !important; }
+          .report-blocks > div { margin-bottom: 14px; }
+          .print-area td { overflow-wrap: anywhere; }
           .print-area { display: block; width: 100%; margin: 0; padding: 0; }
           .print-container {
             width: 100% !important; max-width: 100% !important; min-height: auto !important;
@@ -1326,7 +1351,7 @@ const PrintPage = () => {
           table { width: 100% !important; border-collapse: collapse !important; page-break-inside: auto !important; break-inside: auto !important; }
           thead { display: table-header-group !important; }
           tbody { display: table-row-group !important; }
-          tr { page-break-inside: auto !important; break-inside: auto !important; }
+          tr { page-break-inside: avoid !important; break-inside: avoid-page !important; }
           th, td { page-break-inside: auto !important; break-inside: auto !important; }
           section { page-break-inside: auto !important; break-inside: auto !important; }
           .print-area section,

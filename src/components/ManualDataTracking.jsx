@@ -1,3 +1,4 @@
+import { differenceInCalendarDays } from 'date-fns';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { BookUser, Plus, Eye, Trash2, Save, Calendar as CalendarIcon, Calendar, FileText, Edit, Search, Factory, TrendingUp, Activity, Check, ListOrdered } from 'lucide-react';
@@ -16,8 +17,10 @@ import { formatCurrency, logAction, openPrintWindow } from '@/lib/utils';
 import { addMonths, format, startOfMonth, endOfMonth, startOfYear, endOfYear, subDays } from 'date-fns';
 import { tr } from 'date-fns/locale';
 import { Combobox } from '@/components/ui/combobox';
-import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+import { ComposedChart, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
+import RepairAnalysis from '@/components/RepairAnalysis';
+import { repairAnalysis, repairSections, percent, monthEnd } from '@/lib/repairAnalysis';
 import WeldHistory from '@/components/WeldHistory';
 import { readAllRows } from '@/lib/readAllRows';
 
@@ -398,6 +401,7 @@ const ManualDataTracking = () => {
     const [showMonthlyDialog, setShowMonthlyDialog] = useState(false);
     const [showDailyDialog, setShowDailyDialog] = useState(false);
     const [selectedDailyRecord, setSelectedDailyRecord] = useState(null);
+    const [reportError, setReportError] = useState('');
     const [monthlyTotals, setMonthlyTotals] = useState({});
     const [dailyTotals, setDailyTotals] = useState({});
     const [allManualRecords, setAllManualRecords] = useState([]); // Tüm manuel kayıtlar (modal için)
@@ -474,6 +478,7 @@ const ManualDataTracking = () => {
 
     const fetchData = useCallback(async () => {
         setLoading(true);
+        setReportError('');
         try {
             const from = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM-dd') : '2000-01-01';
             const to = filters.dateRange?.to ? format(filters.dateRange.to, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd');
@@ -483,17 +488,17 @@ const ManualDataTracking = () => {
                 history('manual_production_records'),
                 history('repair_records'),
                 supabase.from('lines').select('*').eq('deleted', false),
-                supabase.from('employees').select('*'),
-                supabase.from('monthly_production_totals').select('*'), // Tüm aylık toplamları al (detaylı analiz için)
-                supabase.from('daily_production_totals').select('*'),
-                supabase.from('daily_production_counts').select('*'),
-                supabase.from('production_counts').select('*')
+                readAllRows(options => supabase.from('employees').select('*', options)).then(data => ({ data })),
+                readAllRows(options => supabase.from('monthly_production_totals').select('*', options)).then(data => ({ data })), // Tüm aylık toplamları al (detaylı analiz için)
+                readAllRows(options => supabase.from('daily_production_totals').select('*', options)).then(data => ({ data })),
+                readAllRows(options => supabase.from('daily_production_counts').select('*', options)).then(data => ({ data })),
+                readAllRows(options => supabase.from('production_counts').select('*', options)).then(data => ({ data }))
             ]);
 
             const inRange = row => row.record_date >= from && row.record_date <= to;
             if (linesData.error) throw linesData.error;
             if (employeesData.error) throw employeesData.error;
-            // monthlyData ve dailyData error'ı kontrol etme - tablo yoksa oluşturulacak
+            if (monthlyData.error) throw monthlyData.error;
 
             // Tüm kayıtları state'e kaydet (modal için)
             setAllManualRecords(allManual);
@@ -554,6 +559,7 @@ const ManualDataTracking = () => {
             setRepairRecords(allRepair.filter(inRange).map(rec => ({ ...rec, operator_name: employeeMap.get(rec.operator_id) || 'N/A', source_line_name: lineMap.get(rec.source_line_id) || 'N/A', repair_line_name: lineMap.get(rec.repair_line_id) || 'N/A' })));
 
         } catch (error) {
+            setReportError(error.message);
             toast({ title: "Veri yüklenemedi", description: error.message, variant: "destructive" });
         } finally {
             setLoading(false);
@@ -650,13 +656,10 @@ const ManualDataTracking = () => {
             const fromDateFormatted = format(analysisRange.fromDate, 'dd.MM.yyyy', { locale: tr });
             const toDateFormatted = format(analysisRange.toDate, 'dd.MM.yyyy', { locale: tr });
             const reportDateFormatted = format(new Date(), 'dd.MM.yyyy HH:mm', { locale: tr });
-            const daysDiff = Math.ceil((analysisRange.toDate - analysisRange.fromDate) / (1000 * 60 * 60 * 24)) + 1;
-            const productionReferenceTotal = analysisSummary.monthlyRows.reduce((sum, row) => sum + row.totalProduction, 0);
-            const repairRateBase = productionReferenceTotal > 0
-                ? (analysisSummary.totalRepairQuantity / productionReferenceTotal) * 100
-                : 0;
-
-            const sections = [];
+            const daysDiff = differenceInCalendarDays(analysisRange.toDate, analysisRange.fromDate) + 1;
+            const repair = repairAnalysis(analysisSummary.repairRecords, monthlyTotals, analysisRange.from, analysisRange.to, getRepairRecordCost, productionCounts);
+            const productionReferenceTotal = repair.production;
+            const sections = repairSections(repair);
 
             if (analysisSummary.monthlyChartData.length > 0) {
                 sections.push({
@@ -743,7 +746,7 @@ const ManualDataTracking = () => {
                             formatCurrency(row.manualCost),
                             formatCurrency(row.repairCost),
                             formatCurrency(row.totalCost),
-                            row.totalProduction > 0 ? row.totalProduction.toLocaleString('tr-TR') : 'Girilmemiş',
+                            row.totalProduction > 0 ? row.totalProduction.toLocaleString('tr-TR') : 'Eksik / kısmi',
                             row.totalProduction > 0 ? `%${row.manualRate.toFixed(2)}` : '-',
                             row.totalProduction > 0 ? `%${row.repairRate.toFixed(2)}` : '-',
                             row.employeeCount.toString()
@@ -769,7 +772,7 @@ const ManualDataTracking = () => {
                             formatCurrency(row.repairCost),
                             row.totalProduction > 0 ? row.totalProduction.toLocaleString('tr-TR') : '-',
                             row.totalProduction > 0 ? `%${row.repairRate.toFixed(2)}` : '-',
-                            row.ratioSource === 'daily' ? 'Günlük üretim' : row.ratioSource === 'monthly' ? 'Aylık üretim' : 'Kayıt toplamı'
+                            row.ratioSource === 'daily' ? 'Günlük üretim' : 'Günlük üretim eksik'
                         ]),
                         options: {
                             columnWidths: ['13%', '11%', '11%', '13%', '13%', '12%', '10%', '17%'],
@@ -787,12 +790,12 @@ const ManualDataTracking = () => {
                         rows: analysisSummary.qualityAnalysis.map((row, index) => [
                             (index + 1).toString(),
                             row.name,
-                            row.totalProduction.toLocaleString('tr-TR'),
+                            row.totalProduction ? row.totalProduction.toLocaleString('tr-TR') : '—',
                             row.manual.toLocaleString('tr-TR'),
                             row.repair.toLocaleString('tr-TR'),
-                            `%${row.manualRate.toFixed(2)}`,
-                            `%${row.repairRate.toFixed(2)}`,
-                            row.productionSource === 'monthly' ? 'Aylık hat üretimi' : row.productionSource === 'daily' ? 'Günlük hat üretimi' : 'Kayıt toplamı'
+                            row.totalProduction ? percent(row.manualRate) : '—',
+                            row.totalProduction ? percent(row.repairRate) : '—',
+                            row.productionSource === 'monthly' ? 'Aylık hat üretimi' : 'Eksik / kısmi dönem'
                         ]),
                         options: {
                             columnWidths: ['6%', '22%', '14%', '12%', '12%', '11%', '11%', '12%'],
@@ -807,14 +810,14 @@ const ManualDataTracking = () => {
                 sections.push({
                     title: 'En Çok Manuele Gönderen Hatlar (Adet)',
                     tableData: {
-                        headers: ['Sıra', 'Hat', 'Adet', 'Maliyet', 'Kayıt', 'Ort. Süre (sn)'],
+                        headers: ['Sıra', 'Hat', 'Adet', 'Maliyet', 'Kayıt', 'Ort. Süre (sn/adet)'],
                         rows: analysisSummary.topManualLines.map((row, index) => [
                             (index + 1).toString(),
                             row.name,
                             row.quantity.toLocaleString('tr-TR'),
                             formatCurrency(row.cost),
                             row.records.toString(),
-                            Math.round(row.duration / Math.max(1, row.records)).toString()
+                            Number((row.duration / Math.max(1, row.quantity)).toFixed(2))
                         ]),
                         options: {
                             columnWidths: ['8%', '32%', '15%', '18%', '12%', '15%'],
@@ -828,14 +831,14 @@ const ManualDataTracking = () => {
                 sections.push({
                     title: 'Hat Bazlı Maliyet Analizi (Manuel)',
                     tableData: {
-                        headers: ['Sıra', 'Hat', 'Adet', 'Maliyet', 'Kayıt', 'Ort. Süre (sn)'],
+                        headers: ['Sıra', 'Hat', 'Adet', 'Maliyet', 'Kayıt', 'Ort. Süre (sn/adet)'],
                         rows: analysisSummary.topManualLinesByCost.map((row, index) => [
                             (index + 1).toString(),
                             row.name,
                             row.quantity.toLocaleString('tr-TR'),
                             formatCurrency(row.cost),
                             row.records.toString(),
-                            Math.round(row.duration / Math.max(1, row.records)).toString()
+                            Number((row.duration / Math.max(1, row.quantity)).toFixed(2))
                         ]),
                         options: {
                             columnWidths: ['8%', '32%', '15%', '18%', '12%', '15%'],
@@ -849,14 +852,14 @@ const ManualDataTracking = () => {
                 sections.push({
                     title: 'En Çok Tamire Gönderen Kaynak Hatlar (Adet)',
                     tableData: {
-                        headers: ['Sıra', 'Kaynak Hat', 'Tamir Adedi', 'Tamir Maliyeti', 'Kayıt', 'Ort. Süre (sn)'],
+                        headers: ['Sıra', 'Kaynak Hat', 'Tamir Adedi', 'Tamir Maliyeti', 'Kayıt', 'Ort. Süre (sn/adet)'],
                         rows: analysisSummary.topRepairSourceLines.map((row, index) => [
                             (index + 1).toString(),
                             row.name,
                             row.quantity.toLocaleString('tr-TR'),
                             formatCurrency(row.cost),
                             row.records.toString(),
-                            Math.round(row.duration / Math.max(1, row.records)).toString()
+                            Number((row.duration / Math.max(1, row.quantity)).toFixed(2))
                         ]),
                         options: {
                             columnWidths: ['8%', '32%', '15%', '18%', '12%', '15%'],
@@ -870,14 +873,14 @@ const ManualDataTracking = () => {
                 sections.push({
                     title: 'Hat Bazlı Maliyet Analizi (Tamir)',
                     tableData: {
-                        headers: ['Sıra', 'Kaynak Hat', 'Tamir Adedi', 'Tamir Maliyeti', 'Kayıt', 'Ort. Süre (sn)'],
+                        headers: ['Sıra', 'Kaynak Hat', 'Tamir Adedi', 'Tamir Maliyeti', 'Kayıt', 'Ort. Süre (sn/adet)'],
                         rows: analysisSummary.topRepairSourceLinesByCost.map((row, index) => [
                             (index + 1).toString(),
                             row.name,
                             row.quantity.toLocaleString('tr-TR'),
                             formatCurrency(row.cost),
                             row.records.toString(),
-                            Math.round(row.duration / Math.max(1, row.records)).toString()
+                            Number((row.duration / Math.max(1, row.quantity)).toFixed(2))
                         ]),
                         options: {
                             columnWidths: ['8%', '32%', '15%', '18%', '12%', '15%'],
@@ -934,7 +937,7 @@ const ManualDataTracking = () => {
 
             if (analysisSummary.bottomEmployees.length > 0) {
                 sections.push({
-                    title: 'Bottom 10 Personel (En Düşük Üretim)',
+                    title: 'En düşük adetli 10 personel (5.000 ₺ üzeri maliyet)',
                     tableData: {
                         headers: ['Sıra', 'Personel', 'Toplam Adet', 'Manuel', 'Tamir', 'Maliyet', 'Kayıt'],
                         rows: analysisSummary.bottomEmployees.map((row, index) => [
@@ -959,7 +962,7 @@ const ManualDataTracking = () => {
                 sections.push({
                     title: 'Tüm Personel Performans Özeti',
                     tableData: {
-                        headers: ['Sıra', 'Personel', 'Toplam Adet', 'Manuel', 'Tamir', 'Toplam Maliyet', 'Kayıt', 'Ort. Süre (sn)'],
+                        headers: ['Sıra', 'Personel', 'Toplam Adet', 'Manuel', 'Tamir', 'Toplam Maliyet', 'Kayıt', 'Ort. Süre (sn/adet)'],
                         rows: [...analysisSummary.employeeRows]
                             .sort((a, b) => a.name.localeCompare(b.name, 'tr'))
                             .map((row, index) => [
@@ -970,7 +973,7 @@ const ManualDataTracking = () => {
                                 row.repairQuantity.toLocaleString('tr-TR'),
                                 formatCurrency(row.cost),
                                 row.records.toString(),
-                                Math.round(row.duration / Math.max(1, row.records)).toString()
+                                Number((row.duration / Math.max(1, row.quantity)).toFixed(2))
                             ]),
                         options: {
                             columnWidths: ['6%', '30%', '11%', '10%', '10%', '13%', '8%', '12%'],
@@ -1039,7 +1042,7 @@ const ManualDataTracking = () => {
                             row.quantity.toLocaleString('tr-TR'),
                             row.duration.toLocaleString('tr-TR'),
                             formatCurrency(row.cost),
-                            truncateText(row.description)
+                            row.description || '—'
                         ]),
                         options: {
                             compact: true,
@@ -1061,17 +1064,19 @@ const ManualDataTracking = () => {
                     'Rapor Dönemi': `${fromDateFormatted} - ${toDateFormatted}`,
                     'Seçili Vardiya': analysisFilters.shift !== 'all' ? getShiftLabel(analysisFilters.shift) : 'Tümü',
                     'Seçili Personel': analysisFilters.employee !== 'all' ? (employeeDisplayMap.get(analysisFilters.employee) || 'Seçili personel') : 'Tümü',
-                    'Toplam Gün': `${daysDiff} gün`
+                    'Toplam Gün': `${daysDiff} gün`,
+                    'Süre hesabı': 'Adet × saniye/adet. Süresi girilmeyen kayıtlar süre toplamına katkı yapmaz.',
+                    'Oran kapsamı': 'Seçili tamirlerin tesis üretimine oranı. Filtreler üretim toplamını değiştirmez.'
                 },
                 kpiCards: [
                     { title: 'Toplam Manuel Üretim', value: `${analysisSummary.totalManualQuantity.toLocaleString('tr-TR')} adet` },
                     { title: 'Toplam Tamir Adedi', value: `${analysisSummary.totalRepairQuantity.toLocaleString('tr-TR')} adet` },
                     { title: 'Toplam Maliyet', value: formatCurrency(analysisSummary.totalCost) },
-                    { title: 'Girilen Toplam Üretim', value: productionReferenceTotal > 0 ? `${productionReferenceTotal.toLocaleString('tr-TR')} adet` : 'Girilmemiş' },
-                    { title: 'Tamir Oranı', value: productionReferenceTotal > 0 ? `%${repairRateBase.toFixed(2)}` : '-' },
-                    { title: 'Ortalama Günlük Üretim', value: `${analysisSummary.averageDailyProduction.toLocaleString('tr-TR')} adet` },
+                    { title: 'Orana dahil üretim', value: productionReferenceTotal > 0 ? `${productionReferenceTotal.toLocaleString('tr-TR')} adet` : 'Uygun tam ay yok' },
+                    { title: 'Tamir Oranı', value: percent(repair.rate) },
+                    { title: 'Günlük manuel ve tamir adedi', value: `${analysisSummary.averageDailyProduction.toLocaleString('tr-TR')} adet` },
                     { title: 'Aylık Ort. Maliyet', value: formatCurrency(analysisSummary.averageMonthlyCost) },
-                    { title: 'Toplam Süre', value: `${Math.floor(analysisSummary.totalDuration / 3600)} saat ${Math.floor((analysisSummary.totalDuration % 3600) / 60)} dk` },
+                    { title: 'Tahmini toplam süre', value: `${Math.floor(analysisSummary.totalDuration / 3600)} saat ${Math.floor((analysisSummary.totalDuration % 3600) / 60)} dk` },
                     { title: 'Toplam Kayıt', value: analysisSummary.totalRecords.toLocaleString('tr-TR') },
                     { title: 'Toplam Personel', value: analysisSummary.totalEmployees.toString() }
                 ],
@@ -1084,7 +1089,7 @@ const ManualDataTracking = () => {
             };
 
             await openPrintWindow(reportData, toast);
-            toast({ title: "Rapor Hazır", description: "Birleşik analiz raporu başarıyla oluşturuldu." });
+
         } catch (error) {
             console.error('Detaylı analiz raporu hatası:', error);
             toast({
@@ -1313,8 +1318,8 @@ const ManualDataTracking = () => {
             const { year, month, total_production } = monthlyFormData;
             const year_month = `${year}-${month}`;
 
-            if (!total_production) {
-                toast({ title: "Hata", description: "Lütfen aylık toplam üretim adedini girin", variant: "destructive" });
+            if (!Number.isSafeInteger(Number(total_production)) || Number(total_production) <= 0) {
+                toast({ title: "Hata", description: "Üretim adedi pozitif tam sayı olmalıdır", variant: "destructive" });
                 return;
             }
 
@@ -1326,11 +1331,12 @@ const ManualDataTracking = () => {
             const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
 
             // Mevcut kaydı kontrol et
-            const { data: existing } = await supabase
+            const { data: existing, error: lookupError } = await supabase
                 .from('monthly_production_totals')
                 .select('*')
                 .eq('year_month', year_month)
-                .single();
+                .maybeSingle();
+            if (lookupError) throw lookupError;
 
             let result;
             if (existing) {
@@ -1664,7 +1670,7 @@ const ManualDataTracking = () => {
         const totalRepairQuantity = repairRecords.reduce((sum, record) => sum + toSafeNumber(record.quantity), 0);
         const totalManualCost = manualRecords.reduce((sum, record) => sum + getManualRecordCost(record), 0);
         const totalRepairCost = repairRecords.reduce((sum, record) => sum + getRepairRecordCost(record), 0);
-        const totalDuration = allSelectedRecords.reduce((sum, record) => sum + toSafeNumber(record.duration_seconds), 0);
+        const totalDuration = allSelectedRecords.reduce((sum, record) => sum + toSafeNumber(record.duration_seconds) * toSafeNumber(record.quantity), 0);
 
         const uniqueEmployees = new Set(
             allSelectedRecords
@@ -1726,7 +1732,8 @@ const ManualDataTracking = () => {
                 return hasRecords || hasProduction;
             })
             .map(entry => {
-                const totalProduction = toSafeNumber(monthlyTotals[entry.yearMonth]?.total_production);
+                const full = analysisRange.from <= entry.yearMonth + '-01' && analysisRange.to >= monthEnd(entry.yearMonth);
+                const totalProduction = full ? toSafeNumber(monthlyTotals[entry.yearMonth]?.total_production) : 0;
                 const totalCost = entry.manualCost + entry.repairCost;
                 return {
                     ...entry,
@@ -1783,12 +1790,8 @@ const ManualDataTracking = () => {
             .sort((a, b) => b.date.localeCompare(a.date))
             .map(entry => {
                 const dayTotal = dailyTotals[entry.date];
-                const monthTotal = monthlyTotals[getMonthKey(entry.date)];
-                const dailyProduction = toSafeNumber(dayTotal?.total_production);
-                const monthlyProduction = toSafeNumber(monthTotal?.total_production);
-                const recordProduction = entry.manualQuantity + entry.repairQuantity;
-                const denominator = dailyProduction || monthlyProduction || recordProduction;
-                const ratioSource = dailyProduction > 0 ? 'daily' : monthlyProduction > 0 ? 'monthly' : 'record';
+                const denominator = toSafeNumber(dayTotal?.total_production);
+                const ratioSource = denominator > 0 ? 'daily' : 'none';
 
                 return {
                     ...entry,
@@ -1813,7 +1816,7 @@ const ManualDataTracking = () => {
             accumulator[lineName].quantity += toSafeNumber(record.quantity);
             accumulator[lineName].cost += getManualRecordCost(record);
             accumulator[lineName].records += 1;
-            accumulator[lineName].duration += toSafeNumber(record.duration_seconds);
+            accumulator[lineName].duration += toSafeNumber(record.duration_seconds) * toSafeNumber(record.quantity);
             return accumulator;
         }, {});
 
@@ -1825,7 +1828,7 @@ const ManualDataTracking = () => {
             accumulator[lineName].quantity += toSafeNumber(record.quantity);
             accumulator[lineName].cost += getRepairRecordCost(record);
             accumulator[lineName].records += 1;
-            accumulator[lineName].duration += toSafeNumber(record.duration_seconds);
+            accumulator[lineName].duration += toSafeNumber(record.duration_seconds) * toSafeNumber(record.quantity);
             return accumulator;
         }, {});
 
@@ -1834,23 +1837,13 @@ const ManualDataTracking = () => {
         const topRepairSourceLines = Object.values(repairBySourceLine).sort((a, b) => b.quantity - a.quantity).slice(0, 10);
         const topRepairSourceLinesByCost = Object.values(repairBySourceLine).sort((a, b) => b.cost - a.cost).slice(0, 10);
 
-        const productionFromMonthlyCounts = {};
-        productionCounts
-            .filter(entry => analysisRange.monthKeys.includes(entry.year_month))
-            .forEach(entry => {
-                const lineName = lineNameMap.get(entry.line_id) || 'Belirtilmemiş';
-                productionFromMonthlyCounts[lineName] = (productionFromMonthlyCounts[lineName] || 0) + toSafeNumber(entry.production_qty);
-            });
-
-        const productionFromDailyCounts = {};
-        Object.entries(dailyLineCounts)
-            .filter(([dateKey]) => dateKey >= analysisRange.from && dateKey <= analysisRange.to)
-            .forEach(([, entries]) => {
-                entries.forEach(entry => {
-                    const lineName = lineNameMap.get(entry.line_id) || 'Belirtilmemiş';
-                    productionFromDailyCounts[lineName] = (productionFromDailyCounts[lineName] || 0) + toSafeNumber(entry.production_qty);
-                });
-            });
+        const lineMonths = new Map();
+        for (const entry of productionCounts) {
+            const name = lineNameMap.get(entry.line_id);
+            if (!name || !(entry.production_qty > 0)) continue;
+            if (!lineMonths.has(name)) lineMonths.set(name, new Map());
+            lineMonths.get(name).set(entry.year_month, Number(entry.production_qty));
+        }
 
         const lineQualityStats = {};
         manualRecords.forEach(record => {
@@ -1870,10 +1863,11 @@ const ManualDataTracking = () => {
 
         const qualityAnalysis = Object.values(lineQualityStats)
             .map(entry => {
-                const monthlyProduction = productionFromMonthlyCounts[entry.name] || 0;
-                const dailyProduction = productionFromDailyCounts[entry.name] || 0;
-                const totalProduction = monthlyProduction || dailyProduction || (entry.manual + entry.repair);
-                const productionSource = monthlyProduction > 0 ? 'monthly' : dailyProduction > 0 ? 'daily' : 'record';
+                const months = lineMonths.get(entry.name);
+                const complete = analysisRange.from.endsWith('-01') && analysisRange.to === monthEnd(analysisRange.to.slice(0, 7)) &&
+                    analysisRange.monthKeys.every(m => months?.has(m));
+                const totalProduction = complete ? analysisRange.monthKeys.reduce((sum, m) => sum + months.get(m), 0) : 0;
+                const productionSource = complete ? 'monthly' : 'none';
 
                 return {
                     ...entry,
@@ -1939,7 +1933,7 @@ const ManualDataTracking = () => {
 
             employeeStats[employeeId].quantity += toSafeNumber(record.quantity);
             employeeStats[employeeId].records += 1;
-            employeeStats[employeeId].duration += toSafeNumber(record.duration_seconds);
+            employeeStats[employeeId].duration += toSafeNumber(record.duration_seconds) * toSafeNumber(record.quantity);
 
             if (record.line_id) {
                 employeeStats[employeeId].manualQuantity += toSafeNumber(record.quantity);
@@ -1971,7 +1965,7 @@ const ManualDataTracking = () => {
             }
             partStats[partCode].quantity += toSafeNumber(record.quantity);
             partStats[partCode].records += 1;
-            partStats[partCode].duration += toSafeNumber(record.duration_seconds);
+            partStats[partCode].duration += toSafeNumber(record.duration_seconds) * toSafeNumber(record.quantity);
             if (record.operator_id) {
                 partStats[partCode].employees.add(record.operator_id);
             }
@@ -2039,11 +2033,11 @@ const ManualDataTracking = () => {
             manualQuantity: entry.manualQuantity,
             repairQuantity: entry.repairQuantity,
             totalProduction: entry.totalProduction,
-            manualRate: Number(entry.manualRate.toFixed(2)),
-            repairRate: Number(entry.repairRate.toFixed(2))
+            manualRate: entry.totalProduction ? Number(entry.manualRate.toFixed(2)) : null,
+            repairRate: entry.totalProduction ? Number(entry.repairRate.toFixed(2)) : null
         }));
 
-        const qualityChartData = qualityAnalysis.slice(0, 8).map(entry => ({
+        const qualityChartData = qualityAnalysis.filter(r => r.totalProduction > 0).slice(0, 8).map(entry => ({
             name: entry.name,
             repairRate: Number(entry.repairRate.toFixed(2)),
             totalProduction: entry.totalProduction,
@@ -2135,32 +2129,10 @@ const ManualDataTracking = () => {
                 const monthlyTotal = monthlyTotals[yearMonth];
                 const dailyTotal = dailyTotals[date];
 
-                // Manuel + tamir toplam (kayıtlardan)
-                const recordTotal = data.manual_quantity + data.repair_quantity;
-
-                // Oran hesaplama önceliği: 1) Günlük toplam, 2) Aylık toplam, 3) Kayıt toplamı
-                let manualPercentage, repairPercentage;
-                let ratioSource = 'none'; // none, daily, monthly, record
-
-                if (dailyTotal && dailyTotal.total_production > 0) {
-                    // Öncelik: Günlük toplam üretim adedi
-                    manualPercentage = (data.manual_quantity / dailyTotal.total_production) * 100;
-                    repairPercentage = (data.repair_quantity / dailyTotal.total_production) * 100;
-                    ratioSource = 'daily';
-                } else if (monthlyTotal && monthlyTotal.total_production > 0) {
-                    // İkinci öncelik: Aylık toplam üretim adedi
-                    manualPercentage = (data.manual_quantity / monthlyTotal.total_production) * 100;
-                    repairPercentage = (data.repair_quantity / monthlyTotal.total_production) * 100;
-                    ratioSource = 'monthly';
-                } else if (recordTotal > 0) {
-                    // Son seçenek: Kayıt toplamına göre
-                    manualPercentage = (data.manual_quantity / recordTotal) * 100;
-                    repairPercentage = (data.repair_quantity / recordTotal) * 100;
-                    ratioSource = 'record';
-                } else {
-                    manualPercentage = 0;
-                    repairPercentage = 0;
-                }
+                const base = Number(dailyTotal?.total_production);
+                const manualPercentage = base > 0 ? 100 * data.manual_quantity / base : null;
+                const repairPercentage = base > 0 ? 100 * data.repair_quantity / base : null;
+                const ratioSource = base > 0 ? 'daily' : 'none';
 
                 return {
                     date,
@@ -2249,6 +2221,12 @@ const ManualDataTracking = () => {
     }, [allManualRecords, allRepairRecords, analysisFilters.dateRange, employeeAnalysisPeriod, employees, getManualRecordCost, getRepairRecordCost]);
 
     // Aylık bazda tamir ve manuel maliyet grafik verisi
+    const editMonth = key => {
+        const [year, month] = key.split('-');
+        setMonthlyFormData({ year, month, total_production: monthlyTotals[key]?.total_production || '' });
+        setShowMonthlyDialog(true);
+    };
+
     const monthlyCostChartData = useMemo(() => analysisSummary.monthlyChartData, [analysisSummary.monthlyChartData]);
 
     return (
@@ -2267,12 +2245,185 @@ const ManualDataTracking = () => {
             <WeldHistory open={showPartCodeSearch} onOpenChange={setShowPartCodeSearch} manual={allManualRecords} repairs={allRepairRecords}
                 employees={employees} lines={lines} manualCost={getManualRecordCost} repairCost={getRepairRecordCost} loading={loading} />
 
-            <Tabs defaultValue="data" className="w-full" onValueChange={() => window.dispatchEvent(new CustomEvent(CLOSE_DATE_PICKERS_EVENT))}>
-                <TabsList className="grid w-full grid-cols-2">
+                    {/* Monthly Total Dialog */}
+                    <Dialog open={showMonthlyDialog} onOpenChange={setShowMonthlyDialog}>
+                        <DialogContent className="sm:max-w-3xl p-0 overflow-hidden bg-white rounded-2xl shadow-xl border-0 h-[85vh] flex flex-col">
+                            <DialogHeader className="bg-gradient-to-r from-emerald-600 to-green-600 px-8 py-5 shrink-0">
+                                <div className="flex items-center gap-3">
+                                    <div className="bg-white/20 p-2 rounded-lg backdrop-blur-sm">
+                                        <TrendingUp className="w-6 h-6 text-white" />
+                                    </div>
+                                    <div>
+                                        <DialogTitle className="text-xl font-bold text-white">Aylık Toplam Üretim</DialogTitle>
+                                        <DialogDescription className="text-emerald-100/90 text-sm mt-0.5">
+                                            Fabrika genelindeki aylık toplam üretim verilerini girin ve analiz edin.
+                                        </DialogDescription>
+                                    </div>
+                                </div>
+                            </DialogHeader>
+
+                            <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-gray-50/50">
+                                <div className="grid grid-cols-2 gap-6">
+                                    <div className="space-y-2.5">
+                                        <Label className="text-base font-semibold text-gray-700">Yıl</Label>
+                                        <Select value={monthlyFormData.year} onValueChange={(value) => editMonth(value + '-' + monthlyFormData.month)}>
+                                            <SelectTrigger className="h-12 border-gray-300 focus:border-emerald-500 rounded-xl bg-white shadow-sm text-base">
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                {Array.from({ length: new Date().getFullYear() - 2022 }, (_, i) => 2024 + i).map(y => (
+                                                    <SelectItem key={y} value={String(y)} className="text-base py-2.5">{y}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                    <div className="space-y-2.5">
+                                        <Label className="text-base font-semibold text-gray-700">Ay</Label>
+                                        <Select value={monthlyFormData.month} onValueChange={(value) => editMonth(monthlyFormData.year + '-' + value)}>
+                                            <SelectTrigger className="h-12 border-gray-300 focus:border-emerald-500 rounded-xl bg-white shadow-sm text-base">
+                                                <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent>
+                                                {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(m => (
+                                                    <SelectItem key={m} value={m} className="text-base py-2.5">{format(new Date(2000, Number(m) - 1, 1), 'MMMM', { locale: tr })}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-3 bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
+                                    <Label className="text-base font-semibold text-gray-800 flex items-center justify-between">
+                                        <span>Aylık Toplam Üretim Adedi</span>
+                                        <span className="text-xs font-normal text-gray-500 bg-gray-100 px-2 py-1 rounded-full">Manuel + Robot + Diğer</span>
+                                    </Label>
+                                    <div className="relative">
+                                        <Input
+                                            type="number"
+                                            placeholder="Örn: 50000"
+                                            className="h-16 text-2xl font-bold border-gray-200 focus:border-emerald-500 focus:ring-emerald-100 rounded-xl pl-6 pr-12 shadow-inner"
+                                            value={monthlyFormData.total_production}
+                                            onChange={(e) => setMonthlyFormData({ ...monthlyFormData, total_production: e.target.value })}
+                                        />
+                                        <div className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 font-medium select-none">Adet</div>
+                                    </div>
+                                </div>
+
+                                {(() => {
+                                    const yearMonth = `${monthlyFormData.year}-${String(monthlyFormData.month).padStart(2, '0')}`;
+                                    const monthRecords = allManualRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
+                                    const monthRepairs = allRepairRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
+                                    const totalManual = monthRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
+                                    const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
+                                    const existing = monthlyTotals[yearMonth];
+
+                                    return (
+                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                            <div className="bg-blue-50/50 p-5 rounded-xl border border-blue-100 hover:border-blue-200 transition-colors">
+                                                <p className="text-sm font-medium text-blue-600 mb-1">Manuel Üretim</p>
+                                                <p className="text-2xl font-bold text-blue-700">{totalManual.toLocaleString('tr-TR')}</p>
+                                                <p className="text-xs text-blue-400 mt-2 font-medium">Sistem Kayıtları</p>
+                                            </div>
+                                            <div className="bg-orange-50/50 p-5 rounded-xl border border-orange-100 hover:border-orange-200 transition-colors">
+                                                <p className="text-sm font-medium text-orange-600 mb-1">Tamir</p>
+                                                <p className="text-2xl font-bold text-orange-700">{totalRepair.toLocaleString('tr-TR')}</p>
+                                                <p className="text-xs text-orange-400 mt-2 font-medium">Sistem Kayıtları</p>
+                                            </div>
+                                            <div className="bg-purple-50/50 p-5 rounded-xl border border-purple-100 hover:border-purple-200 transition-colors">
+                                                <p className="text-sm font-medium text-purple-600 mb-1">Toplam (M+T)</p>
+                                                <p className="text-2xl font-bold text-purple-700">{(totalManual + totalRepair).toLocaleString('tr-TR')}</p>
+                                                <p className="text-xs text-purple-400 mt-2 font-medium">Sistem Kayıtları</p>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+
+                                {/* Oran Kartları */}
+                                {(() => {
+                                    const yearMonth = `${monthlyFormData.year}-${String(monthlyFormData.month).padStart(2, '0')}`;
+                                    const monthRecords = allManualRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
+                                    const monthRepairs = allRepairRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
+                                    const totalManual = monthRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
+                                    const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
+                                    const inputProduction = Number(monthlyFormData.total_production) || 0;
+
+                                    if (inputProduction > 0) {
+                                        const manualPercent = ((totalManual / inputProduction) * 100).toFixed(1);
+                                        const repairPercent = ((totalRepair / inputProduction) * 100).toFixed(1);
+
+                                        return (
+                                            <div className="p-6 bg-gradient-to-br from-white to-gray-50 border border-gray-200 rounded-2xl shadow-sm">
+                                                <p className="font-semibold text-gray-800 mb-4 flex items-center gap-2">
+                                                    <Activity className="w-4 h-4 text-emerald-600" />
+                                                    Hesaplanan Oranlar
+                                                </p>
+                                                <div className="grid grid-cols-2 gap-6">
+                                                    <div className="space-y-2">
+                                                        <div className="flex justify-between items-end">
+                                                            <span className="text-sm text-gray-600 font-medium">Manuel Oran</span>
+                                                            <span className="text-2xl font-bold text-indigo-600">%{manualPercent}</span>
+                                                        </div>
+                                                        <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
+                                                            <div className="bg-indigo-500 h-2.5 rounded-full" style={{ width: `${Math.min(manualPercent, 100)}%` }}></div>
+                                                        </div>
+                                                        <p className="text-xs text-gray-400 text-right">{totalManual} / {inputProduction}</p>
+                                                    </div>
+                                                    <div className="space-y-2">
+                                                        <div className="flex justify-between items-end">
+                                                            <span className="text-sm text-gray-600 font-medium">Tamir Oran</span>
+                                                            <span className="text-2xl font-bold text-orange-600">%{repairPercent}</span>
+                                                        </div>
+                                                        <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
+                                                            <div className="bg-orange-500 h-2.5 rounded-full" style={{ width: `${Math.min(repairPercent, 100)}%` }}></div>
+                                                        </div>
+                                                        <p className="text-xs text-gray-400 text-right">{totalRepair} / {inputProduction}</p>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+                                    return null;
+                                })()}
+
+                                {(() => {
+                                    const yearMonth = `${monthlyFormData.year}-${monthlyFormData.month}`;
+                                    const existing = monthlyTotals[yearMonth];
+                                    return existing && (
+                                        <div className="flex items-center gap-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
+                                            <div className="bg-emerald-100 p-2 rounded-full">
+                                                <Check className="w-5 h-5 text-emerald-700" />
+                                            </div>
+                                            <div>
+                                                <p className="font-semibold text-emerald-900">Mevcut Kayıt Bulundu</p>
+                                                <p className="text-sm text-emerald-700/80">
+                                                    Bu ay için daha önce <span className="font-bold">{existing.total_production}</span> adet üretim girilmiş.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+                            </div>
+                            <div className="p-6 bg-white border-t border-gray-100 shrink-0 flex gap-3 justify-end">
+                                <Button variant="outline" size="lg" onClick={() => setShowMonthlyDialog(false)} className="h-12 px-6 border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 font-medium">İptal</Button>
+                                <Button size="lg" onClick={handleSaveMonthlyTotal} className="h-12 px-8 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold shadow-lg shadow-emerald-200 hover:shadow-emerald-300 transition-all">
+                                    <Save className="mr-2 h-5 w-5" />
+                                    Kaydet
+                                </Button>
+                            </div>
+                        </DialogContent>
+                    </Dialog>
+
+            <Tabs defaultValue={window.location.hash === "#tamir" ? "repairs" : "data"} className="w-full" onValueChange={() => window.dispatchEvent(new CustomEvent(CLOSE_DATE_PICKERS_EVENT))}>
+                <TabsList className="flex flex-wrap h-auto w-full sm:grid sm:grid-cols-3">
                     <TabsTrigger value="data">Ana Veri Takip</TabsTrigger>
+                    <TabsTrigger value="repairs">Tamir Analizi</TabsTrigger>
                     <TabsTrigger value="analysis">Detaylı Analiz</TabsTrigger>
                 </TabsList>
 
+                <TabsContent value="repairs">
+                    <RepairAnalysis repairs={allRepairRecords} totals={monthlyTotals} lineCounts={productionCounts} lineNames={lineNameMap}
+                        staff={employeeDisplayMap} costOf={getRepairRecordCost} editMonth={editMonth} loading={loading} error={reportError} />
+                </TabsContent>
                 <TabsContent value="data" className="space-y-4">
                     <Card>
                         <CardHeader>
@@ -2388,9 +2539,9 @@ const ManualDataTracking = () => {
                                     periodText = 'Seçili dönem';
                                 }
 
-                                // Aylık toplam için ilk ayı kontrol et
-                                const firstMonth = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM') : format(new Date(), 'yyyy-MM');
-                                const monthTotal = monthlyTotals[firstMonth];
+                                const period = repairAnalysis(aggregatedRecords.map(r => ({ record_date: r.date, quantity: r.repair_quantity })),
+                                    monthlyTotals, format(filters.dateRange?.from || startOfMonth(new Date()), 'yyyy-MM-dd'),
+                                    format(filters.dateRange?.to || endOfMonth(new Date()), 'yyyy-MM-dd'));
 
                                 return (
                                     <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
@@ -2414,18 +2565,15 @@ const ManualDataTracking = () => {
                                         </Card>
                                         <Card className="bg-gradient-to-br from-green-50 to-green-100 border-green-200">
                                             <CardHeader className="pb-2">
-                                                <CardTitle className="text-sm font-medium text-green-900">Aylık Toplam Üretim</CardTitle>
+                                                <CardTitle className="text-sm font-medium text-green-900">Kapsanan üretim</CardTitle>
                                             </CardHeader>
                                             <CardContent>
                                                 <div className="text-2xl font-bold text-green-700">
-                                                    {monthTotal ? `${monthTotal.total_production} adet` : 'Girilmemiş'}
+                                                    {period.production ? period.production.toLocaleString('tr-TR') + ' adet' : '—'}
                                                 </div>
-                                                {monthTotal && (
-                                                    <p className="text-xs text-green-600 mt-1">
-                                                        Manuel: %{((totalManual / monthTotal.total_production) * 100).toFixed(1)} |
-                                                        Tamir: %{((totalRepair / monthTotal.total_production) * 100).toFixed(1)}
-                                                    </p>
-                                                )}
+                                                <p className="text-xs text-green-700 mt-1">
+                                                    {period.valid} / {period.rows.length} tam ay · Tamir {percent(period.rate)}
+                                                </p>
                                             </CardContent>
                                         </Card>
                                         <Card className="bg-gradient-to-br from-purple-50 to-purple-100 border-purple-200">
@@ -2435,7 +2583,7 @@ const ManualDataTracking = () => {
                                             <CardContent>
                                                 <div className="text-2xl font-bold text-purple-700">{totalManual + totalRepair} adet</div>
                                                 <p className="text-xs text-purple-600 mt-1">
-                                                    {monthTotal ? `Kalan: ${monthTotal.total_production - (totalManual + totalRepair)} adet` : 'Aylık toplam girilmemiş'}
+                                                    İşlem adedi · Tamirler dahil
                                                 </p>
                                             </CardContent>
                                         </Card>
@@ -2448,15 +2596,9 @@ const ManualDataTracking = () => {
                                     <thead className="bg-gray-50"><tr>{['Tarih', 'Manuel (Kayıt/Adet)', 'Manuel Maliyet', 'Tamir (Kayıt/Adet)', 'Tamir Maliyet', 'Manuel Oran %', 'Tamir Oran %', 'İşlemler'].map(h => <th key={h} className="px-4 py-3 text-left font-medium text-gray-500 uppercase">{h}</th>)}</tr></thead>
                                     <tbody className="divide-y">
                                         {aggregatedRecords.map(rec => {
-                                            // Yeni hesaplama: aylık toplam varsa onu kullan, yoksa günlük toplam
-                                            const manualPercent = rec.manual_percentage.toFixed(1);
-                                            const repairPercent = rec.repair_percentage.toFixed(1);
-                                            const hasDailyTotal = rec.daily_total && rec.daily_total.total_production > 0;
-                                            const hasMonthlyTotal = rec.monthly_total && rec.monthly_total.total_production > 0;
-
-                                            const ratioLabel = rec.ratio_source === 'daily' ? '✓ Günlük oran'
-                                                : rec.ratio_source === 'monthly' ? '✓ Aylık oran'
-                                                    : '⚠ Kayıt oranı';
+                                            const manualPercent = percent(rec.manual_percentage);
+                                            const repairPercent = percent(rec.repair_percentage);
+                                            const ratioLabel = rec.ratio_source === 'daily' ? 'Günlük oran' : 'Günlük üretim eksik';
 
                                             return (
                                                 <tr key={rec.date} className="hover:bg-blue-50 cursor-pointer transition-colors"
@@ -2513,10 +2655,10 @@ const ManualDataTracking = () => {
                                                         <span className="font-semibold text-orange-700">{formatCurrency(rec.repair_cost)}</span>
                                                     </td>
                                                     <td className="px-4 py-2">
-                                                        <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-md font-medium">%{manualPercent}</span>
+                                                        <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-md font-medium">{manualPercent}</span>
                                                     </td>
                                                     <td className="px-4 py-2">
-                                                        <span className="px-2 py-1 bg-orange-100 text-orange-700 rounded-md font-medium">%{repairPercent}</span>
+                                                        <span className="px-2 py-1 bg-orange-100 text-orange-700 rounded-md font-medium">{repairPercent}</span>
                                                     </td>
                                                     <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}><div className="flex gap-2">
                                                         <Button size="sm" variant="outline" onClick={() => handleViewDetails(rec.date)}><Eye className="h-4 w-4 mr-1" />Detay</Button>
@@ -2760,174 +2902,6 @@ const ManualDataTracking = () => {
                                         Evet, Sil
                                     </Button>
                                 </DialogFooter>
-                            </div>
-                        </DialogContent>
-                    </Dialog>
-
-                    {/* Monthly Total Dialog */}
-                    <Dialog open={showMonthlyDialog} onOpenChange={setShowMonthlyDialog}>
-                        <DialogContent className="sm:max-w-3xl p-0 overflow-hidden bg-white rounded-2xl shadow-xl border-0 h-[85vh] flex flex-col">
-                            <DialogHeader className="bg-gradient-to-r from-emerald-600 to-green-600 px-8 py-5 shrink-0">
-                                <div className="flex items-center gap-3">
-                                    <div className="bg-white/20 p-2 rounded-lg backdrop-blur-sm">
-                                        <TrendingUp className="w-6 h-6 text-white" />
-                                    </div>
-                                    <div>
-                                        <DialogTitle className="text-xl font-bold text-white">Aylık Toplam Üretim</DialogTitle>
-                                        <DialogDescription className="text-emerald-100/90 text-sm mt-0.5">
-                                            Fabrika genelindeki aylık toplam üretim verilerini girin ve analiz edin.
-                                        </DialogDescription>
-                                    </div>
-                                </div>
-                            </DialogHeader>
-
-                            <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-gray-50/50">
-                                <div className="grid grid-cols-2 gap-6">
-                                    <div className="space-y-2.5">
-                                        <Label className="text-base font-semibold text-gray-700">Yıl</Label>
-                                        <Select value={monthlyFormData.year} onValueChange={(value) => setMonthlyFormData({ ...monthlyFormData, year: value })}>
-                                            <SelectTrigger className="h-12 border-gray-300 focus:border-emerald-500 rounded-xl bg-white shadow-sm text-base">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {[2024, 2025, 2026].map(y => (
-                                                    <SelectItem key={y} value={String(y)} className="text-base py-2.5">{y}</SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                    <div className="space-y-2.5">
-                                        <Label className="text-base font-semibold text-gray-700">Ay</Label>
-                                        <Select value={monthlyFormData.month} onValueChange={(value) => setMonthlyFormData({ ...monthlyFormData, month: value })}>
-                                            <SelectTrigger className="h-12 border-gray-300 focus:border-emerald-500 rounded-xl bg-white shadow-sm text-base">
-                                                <SelectValue />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(m => (
-                                                    <SelectItem key={m} value={m} className="text-base py-2.5">{format(new Date(2000, Number(m) - 1, 1), 'MMMM', { locale: tr })}</SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-3 bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-                                    <Label className="text-base font-semibold text-gray-800 flex items-center justify-between">
-                                        <span>Aylık Toplam Üretim Adedi</span>
-                                        <span className="text-xs font-normal text-gray-500 bg-gray-100 px-2 py-1 rounded-full">Manuel + Robot + Diğer</span>
-                                    </Label>
-                                    <div className="relative">
-                                        <Input
-                                            type="number"
-                                            placeholder="Örn: 50000"
-                                            className="h-16 text-2xl font-bold border-gray-200 focus:border-emerald-500 focus:ring-emerald-100 rounded-xl pl-6 pr-12 shadow-inner"
-                                            value={monthlyFormData.total_production}
-                                            onChange={(e) => setMonthlyFormData({ ...monthlyFormData, total_production: e.target.value })}
-                                        />
-                                        <div className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 font-medium select-none">Adet</div>
-                                    </div>
-                                </div>
-
-                                {(() => {
-                                    const yearMonth = `${monthlyFormData.year}-${String(monthlyFormData.month).padStart(2, '0')}`;
-                                    const monthRecords = allManualRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
-                                    const monthRepairs = allRepairRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
-                                    const totalManual = monthRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
-                                    const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
-                                    const existing = monthlyTotals[yearMonth];
-
-                                    return (
-                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                            <div className="bg-blue-50/50 p-5 rounded-xl border border-blue-100 hover:border-blue-200 transition-colors">
-                                                <p className="text-sm font-medium text-blue-600 mb-1">Manuel Üretim</p>
-                                                <p className="text-2xl font-bold text-blue-700">{totalManual.toLocaleString('tr-TR')}</p>
-                                                <p className="text-xs text-blue-400 mt-2 font-medium">Sistem Kayıtları</p>
-                                            </div>
-                                            <div className="bg-orange-50/50 p-5 rounded-xl border border-orange-100 hover:border-orange-200 transition-colors">
-                                                <p className="text-sm font-medium text-orange-600 mb-1">Tamir</p>
-                                                <p className="text-2xl font-bold text-orange-700">{totalRepair.toLocaleString('tr-TR')}</p>
-                                                <p className="text-xs text-orange-400 mt-2 font-medium">Sistem Kayıtları</p>
-                                            </div>
-                                            <div className="bg-purple-50/50 p-5 rounded-xl border border-purple-100 hover:border-purple-200 transition-colors">
-                                                <p className="text-sm font-medium text-purple-600 mb-1">Toplam (M+T)</p>
-                                                <p className="text-2xl font-bold text-purple-700">{(totalManual + totalRepair).toLocaleString('tr-TR')}</p>
-                                                <p className="text-xs text-purple-400 mt-2 font-medium">Sistem Kayıtları</p>
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-
-                                {/* Oran Kartları */}
-                                {(() => {
-                                    const yearMonth = `${monthlyFormData.year}-${String(monthlyFormData.month).padStart(2, '0')}`;
-                                    const monthRecords = allManualRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
-                                    const monthRepairs = allRepairRecords.filter(r => r.record_date && r.record_date.startsWith(yearMonth));
-                                    const totalManual = monthRecords.reduce((sum, r) => sum + (r.quantity || 0), 0);
-                                    const totalRepair = monthRepairs.reduce((sum, r) => sum + (r.quantity || 0), 0);
-                                    const inputProduction = Number(monthlyFormData.total_production) || 0;
-
-                                    if (inputProduction > 0) {
-                                        const manualPercent = ((totalManual / inputProduction) * 100).toFixed(1);
-                                        const repairPercent = ((totalRepair / inputProduction) * 100).toFixed(1);
-
-                                        return (
-                                            <div className="p-6 bg-gradient-to-br from-white to-gray-50 border border-gray-200 rounded-2xl shadow-sm">
-                                                <p className="font-semibold text-gray-800 mb-4 flex items-center gap-2">
-                                                    <Activity className="w-4 h-4 text-emerald-600" />
-                                                    Hesaplanan Oranlar
-                                                </p>
-                                                <div className="grid grid-cols-2 gap-6">
-                                                    <div className="space-y-2">
-                                                        <div className="flex justify-between items-end">
-                                                            <span className="text-sm text-gray-600 font-medium">Manuel Oran</span>
-                                                            <span className="text-2xl font-bold text-indigo-600">%{manualPercent}</span>
-                                                        </div>
-                                                        <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
-                                                            <div className="bg-indigo-500 h-2.5 rounded-full" style={{ width: `${Math.min(manualPercent, 100)}%` }}></div>
-                                                        </div>
-                                                        <p className="text-xs text-gray-400 text-right">{totalManual} / {inputProduction}</p>
-                                                    </div>
-                                                    <div className="space-y-2">
-                                                        <div className="flex justify-between items-end">
-                                                            <span className="text-sm text-gray-600 font-medium">Tamir Oran</span>
-                                                            <span className="text-2xl font-bold text-orange-600">%{repairPercent}</span>
-                                                        </div>
-                                                        <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
-                                                            <div className="bg-orange-500 h-2.5 rounded-full" style={{ width: `${Math.min(repairPercent, 100)}%` }}></div>
-                                                        </div>
-                                                        <p className="text-xs text-gray-400 text-right">{totalRepair} / {inputProduction}</p>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        );
-                                    }
-                                    return null;
-                                })()}
-
-                                {(() => {
-                                    const yearMonth = `${monthlyFormData.year}-${monthlyFormData.month}`;
-                                    const existing = monthlyTotals[yearMonth];
-                                    return existing && (
-                                        <div className="flex items-center gap-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl">
-                                            <div className="bg-emerald-100 p-2 rounded-full">
-                                                <Check className="w-5 h-5 text-emerald-700" />
-                                            </div>
-                                            <div>
-                                                <p className="font-semibold text-emerald-900">Mevcut Kayıt Bulundu</p>
-                                                <p className="text-sm text-emerald-700/80">
-                                                    Bu ay için daha önce <span className="font-bold">{existing.total_production}</span> adet üretim girilmiş.
-                                                </p>
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-                            </div>
-                            <div className="p-6 bg-white border-t border-gray-100 shrink-0 flex gap-3 justify-end">
-                                <Button variant="outline" size="lg" onClick={() => setShowMonthlyDialog(false)} className="h-12 px-6 border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 font-medium">İptal</Button>
-                                <Button size="lg" onClick={handleSaveMonthlyTotal} className="h-12 px-8 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold shadow-lg shadow-emerald-200 hover:shadow-emerald-300 transition-all">
-                                    <Save className="mr-2 h-5 w-5" />
-                                    Kaydet
-                                </Button>
                             </div>
                         </DialogContent>
                     </Dialog>
@@ -3192,7 +3166,7 @@ const ManualDataTracking = () => {
                                     <CardTitle>Filtreleme ve Arama</CardTitle>
                                     <CardDescription>Hızlı filtreler veya özel tarih aralığı seçin</CardDescription>
                                 </div>
-                                <Button variant="outline" onClick={handleGenerateDetailedAnalysisReport}>
+                                <Button variant="outline" disabled={loading || !!reportError} onClick={handleGenerateDetailedAnalysisReport}>
                                     <FileText className="h-4 w-4 mr-2" />Tek Rapor Oluştur
                                 </Button>
                             </div>
@@ -3432,14 +3406,14 @@ const ManualDataTracking = () => {
                             </CardHeader>
                             <CardContent>
                                 <ResponsiveContainer width="100%" height={400}>
-                                    <BarChart data={monthlyCostChartData}>
+                                    <ComposedChart data={monthlyCostChartData}>
                                         <CartesianGrid strokeDasharray="3 3" />
                                         <XAxis dataKey="month" angle={-25} textAnchor="end" interval={0} height={70} />
                                         <YAxis yAxisId="left" orientation="left" stroke="#8884d8" width={85} tickFormatter={(value) => `${Number(value).toLocaleString('tr-TR')} ₺`} />
                                         <YAxis yAxisId="right" orientation="right" stroke="#82ca9d" width={55} tickFormatter={(value) => Number(value).toLocaleString('tr-TR')} />
                                         <Tooltip
                                             formatter={(value, name) => {
-                                                if (name === 'manualCost' || name === 'repairCost') {
+                                                if (name.includes('Maliyet')) {
                                                     return formatCurrency(value);
                                                 }
                                                 return value.toLocaleString('tr-TR');
@@ -3451,7 +3425,7 @@ const ManualDataTracking = () => {
                                         <Bar yAxisId="left" dataKey="repairCost" fill="#f97316" name="Tamir Maliyeti (₺)" />
                                         <Line yAxisId="right" type="monotone" dataKey="manualQuantity" stroke="#10b981" strokeWidth={2} name="Manuel Adet" />
                                         <Line yAxisId="right" type="monotone" dataKey="repairQuantity" stroke="#ef4444" strokeWidth={2} name="Tamir Adet" />
-                                    </BarChart>
+                                    </ComposedChart>
                                 </ResponsiveContainer>
                             </CardContent>
                         </Card>

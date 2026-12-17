@@ -1,3 +1,4 @@
+import { separateTables } from './reportSections.js';
 import { clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
 import { supabase } from "@/lib/customSupabaseClient";
@@ -120,6 +121,7 @@ const sanitizeSection = (section) => {
 export const sanitizeReportData = (reportData) => {
   if (!reportData || typeof reportData !== 'object') return reportData;
 
+  reportData = separateTables(reportData);
   const sanitizedReport = {
     ...reportData
   };
@@ -165,7 +167,7 @@ export const openPrintWindow = async (reportData, toast) => {
   try {
     toast({ title: "Rapor verisi hazırlanıyor...", description: "Lütfen bekleyin." });
 
-    const sanitizedReportData = sanitizeReportData(reportData);
+    const sanitizedReportData = sanitizeReportData({ ...reportData, generatedAt: new Date().toISOString() });
     
     const { data, error } = await supabase
       .from('report_snapshots')

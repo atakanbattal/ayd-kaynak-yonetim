@@ -1,3 +1,5 @@
+import { costAtDate, annualImpact } from '@/lib/improvementImpact';
+import { monthlyTrend as monthlyReportChart } from '@/lib/reportSections';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { TrendingUp, Plus, Edit, Trash2, Save, FileText, Bot, Factory, Paperclip, Upload, X, Crown, Calendar as CalendarIcon, Download, BarChart3, Eye, Table2, Users, Search } from 'lucide-react';
@@ -262,60 +264,9 @@ const ContinuousImprovement = () => {
     fetchData();
   }, [fetchData]);
 
-  const getActiveCost = useCallback((lineId, date) => {
-    const line = lines.find(l => l.id === lineId);
-
-    if (!line) {
-      return null;
-    }
-
-    if (!line.costs || !Array.isArray(line.costs) || line.costs.length === 0) {
-      return null;
-    }
-
-    const targetDate = parseISO(date);
-
-    const validCosts = line.costs.filter(c => {
-      if (!c.validFrom) return false;
-      const costDate = parseISO(c.validFrom);
-      return costDate <= targetDate;
-    });
-
-    if (validCosts.length === 0) {
-      const oldestCost = line.costs.sort((a, b) =>
-        parseISO(a.validFrom) - parseISO(b.validFrom)
-      )[0];
-      return oldestCost;
-    }
-
-    const sortedCosts = validCosts.sort((a, b) =>
-      parseISO(b.validFrom) - parseISO(a.validFrom)
-    );
-
-    const selectedCost = sortedCosts[0];
-
-    return selectedCost;
-  }, [lines]);
-
-  const calculateImpact = useCallback((item) => {
-    if (!item || !item.improvement_date || !item.line_id) return 0;
-
-    let costSnapshot = item.cost_snapshot;
-
-    if (!costSnapshot || typeof costSnapshot.totalCostPerSecond === 'undefined') {
-      costSnapshot = getActiveCost(item.line_id, item.improvement_date);
-    }
-
-    const prevTime = Number(item.prev_time) || 0;
-    const newTime = Number(item.new_time) || 0;
-    const annualQuantity = Number(item.annual_quantity) || 0;
-    const costPerSecond = Number(costSnapshot?.totalCostPerSecond) || 0;
-
-    const timeSaving = prevTime - newTime;
-    if (timeSaving <= 0) return 0;
-
-    return timeSaving * annualQuantity * costPerSecond;
-  }, [getActiveCost]);
+  const getActiveCost = useCallback((lineId, date) =>
+    costAtDate(lines.find(l => l.id === lineId), date), [lines]);
+  const calculateImpact = useCallback(item => annualImpact(item, getActiveCost), [getActiveCost]);
 
   const formCalculatedImpact = useMemo(() => {
     if (!formState.line_id) return 0;
@@ -959,6 +910,8 @@ const ContinuousImprovement = () => {
 
       // Alt bölümler bağımsız tablolar olarak sections'a ekleniyor
       reportData.sections = [
+        monthlyReportChart(filteredData, r => r.improvement_date, 'Aylık iyileştirme sayısı', 'Adet'),
+        monthlyReportChart(filteredData, r => r.improvement_date, 'İyileştirme ayına göre yıllık etki', 'Yıllık etki', calculateImpact, 'currency'),
         {
           title: 'TOP 10 En Etkili İyileştirmeler',
           headers: ['#', 'Tarih', 'Parça Kodu', 'Hat', 'Yıllık Etki', 'Kazanç', 'Durum'],

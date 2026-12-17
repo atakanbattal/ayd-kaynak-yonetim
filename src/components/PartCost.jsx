@@ -1,3 +1,5 @@
+import { readAllRows } from '@/lib/readAllRows';
+import { monthlyTrend, scrapPPM } from '@/lib/reportSections';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Calculator, Save, Trash2, Plus, Eye, Search, Calendar as CalendarIcon, Filter, X, Edit, TrendingUp, AlertCircle, Package, FileText, Download, BarChart3 } from 'lucide-react';
@@ -112,21 +114,21 @@ const PartCost = () => {
     searchTerm: ''
   });
 
-  const fetchDailyRecords = async () => {
-    let query = supabase.from('daily_production_summary').select('*');
+  const loadCosts = (from, to) => readAllRows(options => supabase.from('v_part_costs').select('*', options)
+    .gte('production_date', from).lte('production_date', to).order('production_date', { ascending: false }));
+  const matchesLine = (record, search) => !search || record.line_name?.toLocaleLowerCase('tr-TR').includes(search.trim().toLocaleLowerCase('tr-TR'));
+  const asTotals = row => ({ ...row, total_quantity: Number(row.quantity) || 0, total_scrap: Number(row.scrap_count) || 0,
+    total_production_cost: Number(row.production_cost) || 0, total_scrap_cost: Number(row.scrap_cost) || 0 });
 
+  const fetchDailyRecords = async () => {
     const fromDate = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM-dd') : format(startOfMonth(new Date()), 'yyyy-MM-dd');
     const toDate = filters.dateRange?.to ? format(filters.dateRange.to, 'yyyy-MM-dd') : format(endOfMonth(new Date()), 'yyyy-MM-dd');
 
-    query = query.gte('production_date', fromDate).lte('production_date', toDate);
-
-    const { data, error } = await query.order('production_date', { ascending: false });
-
-    if (error) {
-      console.error("Daily records fetch error:", error);
-      toast({ title: "Kayıtlar Yüklenemedi", description: "Günlük özet verileri çekilirken bir hata oluştu.", variant: "destructive" });
-    } else {
-      setDailyRecords(data);
+    try {
+      setDailyRecords((await loadCosts(fromDate, toDate)).map(asTotals));
+    } catch (error) {
+      setDailyRecords([]);
+      toast({ title: "Kayıtlar Yüklenemedi", description: error.message, variant: "destructive" });
     }
   };
 
@@ -309,37 +311,15 @@ const PartCost = () => {
       const dateFrom = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM-dd') : format(startOfMonth(new Date()), 'yyyy-MM-dd');
       const dateTo = filters.dateRange?.to ? format(filters.dateRange.to, 'yyyy-MM-dd') : format(endOfMonth(new Date()), 'yyyy-MM-dd');
 
-      // Tüm detaylı verileri çek
-      const [dailyRecordsData, linesData, partCostsData] = await Promise.all([
-        supabase.from('daily_production_summary')
-          .select('*')
-          .gte('production_date', dateFrom)
-          .lte('production_date', dateTo)
-          .order('production_date', { ascending: false }),
-        supabase.from('lines').select('*').eq('deleted', false),
-        supabase.from('v_part_costs')
-          .select('*')
-          .gte('production_date', dateFrom)
-          .lte('production_date', dateTo)
-      ]);
-
-      const allDailyRecords = dailyRecordsData.data || [];
-      const allLines = linesData.data || [];
-      const allPartCosts = partCostsData.data || [];
-
-      // Filtrelenmiş veriler
-      const filteredDaily = allDailyRecords.filter(record => {
-        const lineNames = Array.from(record.lines || []).join(', ').toLowerCase();
-        return filters.searchTerm === '' || lineNames.includes(filters.searchTerm.toLowerCase());
-      });
+      const allPartCosts = (await loadCosts(dateFrom, dateTo)).filter(row => matchesLine(row, filters.searchTerm));
+      const filteredDaily = allPartCosts.map(asTotals);
+      const days = new Set(filteredDaily.map(r => r.production_date)).size;
 
       const totalProduction = filteredDaily.reduce((acc, p) => acc + (p.total_quantity || 0), 0);
       const totalScrap = filteredDaily.reduce((acc, p) => acc + (p.total_scrap || 0), 0);
       const totalProductionCost = filteredDaily.reduce((acc, p) => acc + (p.total_production_cost || 0), 0);
       const totalScrapCost = filteredDaily.reduce((acc, p) => acc + (p.total_scrap_cost || 0), 0);
-      const avgPPM = filteredDaily.length > 0
-        ? filteredDaily.reduce((acc, p) => acc + (p.ppm || 0), 0) / filteredDaily.length
-        : 0;
+      const avgPPM = scrapPPM(totalProduction, totalScrap);
 
       // Parça bazlı analiz
       const byPart = allPartCosts.reduce((acc, p) => {
@@ -381,7 +361,7 @@ const PartCost = () => {
         .slice(0, 10);
 
       const top10PartsByScrap = Object.entries(byPart)
-        .map(([code, data]) => ({ code, ...data, ppm: data.quantity > 0 ? (data.scrap * 1000000) / (data.quantity + data.scrap) : 0 }))
+        .map(([code, data]) => ({ code, ...data, ppm: scrapPPM(data.quantity, data.scrap) ?? 0 }))
         .sort((a, b) => b.scrap - a.scrap)
         .slice(0, 10);
 
@@ -407,21 +387,27 @@ const PartCost = () => {
         filters: {
           'Rapor Dönemi': `${format(filters.dateRange?.from || startOfMonth(new Date()), 'dd.MM.yyyy', { locale: tr })} - ${format(filters.dateRange?.to || endOfMonth(new Date()), 'dd.MM.yyyy', { locale: tr })}`,
           'Toplam Gün': Math.ceil((new Date(dateTo) - new Date(dateFrom)) / (1000 * 60 * 60 * 24)) + 1 + ' gün',
+          'Hat araması': filters.searchTerm || 'Tümü',
           'Toplam Kayıt': filteredDaily.length.toString()
         },
         kpiCards: [
           { title: 'Toplam Üretim', value: totalProduction.toLocaleString('tr-TR') + ' adet' },
           { title: 'Toplam Hurda', value: totalScrap.toLocaleString('tr-TR') + ' adet' },
-          { title: 'Hurda Oranı', value: totalProduction > 0 ? `${((totalScrap / (totalProduction + totalScrap)) * 100).toFixed(2)}%` : '0%' },
-          { title: 'Ortalama PPM', value: Math.round(avgPPM).toString() },
+          { title: 'Hurda Oranı', value: totalProduction + totalScrap > 0 ? `${((totalScrap / (totalProduction + totalScrap)) * 100).toFixed(2)}%` : '0%' },
+          { title: 'Ağırlıklı PPM', value: avgPPM == null ? '—' : Math.round(avgPPM).toString() },
           { title: 'Toplam Üretim Maliyeti', value: formatCurrency(totalProductionCost) },
           { title: 'Toplam Hurda Maliyeti', value: formatCurrency(totalScrapCost) },
-          { title: 'Ortalama Günlük Üretim', value: Math.round(totalProduction / Math.max(1, filteredDaily.length)).toLocaleString('tr-TR') + ' adet' },
-          { title: 'Ortalama Günlük Hurda', value: Math.round(totalScrap / Math.max(1, filteredDaily.length)).toLocaleString('tr-TR') + ' adet' },
-          { title: 'Çalışılan Gün Sayısı', value: filteredDaily.length.toString() },
+          { title: 'Ortalama Günlük Üretim', value: Math.round(totalProduction / Math.max(1, days)).toLocaleString('tr-TR') + ' adet' },
+          { title: 'Ortalama Günlük Hurda', value: Math.round(totalScrap / Math.max(1, days)).toLocaleString('tr-TR') + ' adet' },
+          { title: 'Çalışılan Gün Sayısı', value: days.toString() },
           { title: 'Farklı Parça Sayısı', value: Object.keys(byPart).length.toString() },
           { title: 'Çalışılan Hat Sayısı', value: Object.keys(byLine).length.toString() },
-          { title: 'Ortalama Günlük Maliyet', value: formatCurrency(totalProductionCost / Math.max(1, filteredDaily.length)) }
+          { title: 'Ortalama Günlük Maliyet', value: formatCurrency(totalProductionCost / Math.max(1, days)) }
+        ],
+        landscape: true,
+        sections: [
+          monthlyTrend(allPartCosts, r => r.production_date, 'Aylık üretim', 'Adet', r => r.quantity),
+          monthlyTrend(allPartCosts, r => r.production_date, 'Aylık hurda maliyeti', 'Maliyet', r => r.scrap_cost, 'currency'),
         ],
         tableData: {
           headers: ['Tarih', 'Parça Kodu', 'Hat', 'Kaynak Süresi (sn)', 'Üretilen Adet', 'Hurda Adedi', 'Üretim Maliyeti', 'Hurda Maliyeti', 'PPM'],
@@ -430,11 +416,8 @@ const PartCost = () => {
             d.part_code || 'N/A',
             d.line_name || 'N/A',
             d.welding_time || '0',
-            (d.quantity || 0).toString(),
-            (d.scrap_count || 0).toString(),
-            formatCurrency(d.production_cost || 0),
-            formatCurrency(d.scrap_cost || 0),
-            d.ppm ? Math.round(d.ppm).toString() : '0'
+            d.quantity, d.scrap_count, d.production_cost, d.scrap_cost,
+            scrapPPM(d.quantity, d.scrap_count) == null ? null : Math.round(scrapPPM(d.quantity, d.scrap_count))
           ])
         },
         signatureFields: [
@@ -456,7 +439,7 @@ const PartCost = () => {
           part.scrap.toLocaleString('tr-TR'),
           formatCurrency(part.cost),
           formatCurrency(part.scrapCost),
-          part.quantity > 0 ? Math.round((part.scrap * 1000000) / (part.quantity + part.scrap)).toString() : '0',
+          part.quantity + part.scrap > 0 ? Math.round((part.scrap * 1000000) / (part.quantity + part.scrap)).toString() : '0',
           part.days.size.toString(),
           ''
         ])
@@ -474,7 +457,7 @@ const PartCost = () => {
           part.quantity.toLocaleString('tr-TR'),
           formatCurrency(part.scrapCost),
           part.scrap.toLocaleString('tr-TR'),
-          part.quantity > 0 ? Math.round((part.scrap * 1000000) / (part.quantity + part.scrap)).toString() : '0',
+          part.quantity + part.scrap > 0 ? Math.round((part.scrap * 1000000) / (part.quantity + part.scrap)).toString() : '0',
           '', ''
         ])
       );
@@ -491,7 +474,7 @@ const PartCost = () => {
           part.quantity.toLocaleString('tr-TR'),
           formatCurrency(part.scrapCost),
           Math.round(part.ppm).toString(),
-          part.quantity > 0 ? `${((part.scrap / (part.quantity + part.scrap)) * 100).toFixed(2)}%` : '0%',
+          part.quantity + part.scrap > 0 ? `${((part.scrap / (part.quantity + part.scrap)) * 100).toFixed(2)}%` : '0%',
           '', ''
         ])
       );
@@ -509,7 +492,7 @@ const PartCost = () => {
           formatCurrency(line.cost),
           formatCurrency(line.scrapCost),
           line.parts.size.toString(),
-          line.quantity > 0 ? Math.round((line.scrap * 1000000) / (line.quantity + line.scrap)).toString() : '0',
+          line.quantity + line.scrap > 0 ? Math.round((line.scrap * 1000000) / (line.quantity + line.scrap)).toString() : '0',
           ''
         ])
       );
@@ -541,7 +524,7 @@ const PartCost = () => {
           formatCurrency(line.scrapCost),
           line.scrap.toLocaleString('tr-TR'),
           line.quantity.toLocaleString('tr-TR'),
-          line.quantity > 0 ? `${((line.scrap / (line.quantity + line.scrap)) * 100).toFixed(2)}%` : '0%',
+          line.quantity + line.scrap > 0 ? `${((line.scrap / (line.quantity + line.scrap)) * 100).toFixed(2)}%` : '0%',
           '', '', ''
         ])
       );
@@ -557,8 +540,9 @@ const PartCost = () => {
     }
   };
 
+  const selectedRecords = useMemo(() => dailyRecords.filter(row => matchesLine(row, filters.searchTerm)), [dailyRecords, filters.searchTerm]);
   const aggregatedDailyRecords = useMemo(() => {
-    const dailyAggregates = dailyRecords.reduce((acc, record) => {
+    const dailyAggregates = selectedRecords.reduce((acc, record) => {
       const date = record.production_date;
       if (!acc[date]) {
         acc[date] = {
@@ -585,15 +569,10 @@ const PartCost = () => {
       agg.ppm = total_items > 0 ? (agg.total_scrap * 1000000) / total_items : 0;
       return agg;
     });
-  }, [dailyRecords, productionLines]);
+  }, [selectedRecords, productionLines]);
 
-  const filteredRecords = useMemo(() => {
-    return aggregatedDailyRecords.filter(record => {
-      const lineNames = Array.from(record.lines).join(', ').toLowerCase();
-      const searchMatch = filters.searchTerm === '' || lineNames.includes(filters.searchTerm.toLowerCase());
-      return searchMatch;
-    }).sort((a, b) => new Date(b.production_date) - new Date(a.production_date));
-  }, [aggregatedDailyRecords, filters.searchTerm]);
+  const filteredRecords = useMemo(() => [...aggregatedDailyRecords].sort((a, b) =>
+    b.production_date.localeCompare(a.production_date)), [aggregatedDailyRecords]);
 
   // Analiz verileri
   const analysisData = useMemo(() => {
@@ -607,7 +586,7 @@ const PartCost = () => {
 
     // Hat bazlı analiz
     const byLine = {};
-    dailyRecords.forEach(record => {
+    selectedRecords.forEach(record => {
       if (!record.production_date) return;
       const recordDate = format(parseISO(record.production_date), 'yyyy-MM-dd');
       if (recordDate < from || recordDate > to) return;
@@ -639,7 +618,7 @@ const PartCost = () => {
 
     // Parça bazlı analiz
     const byPart = {};
-    dailyRecords.forEach(record => {
+    selectedRecords.forEach(record => {
       if (!record.production_date || !record.part_code) return;
       const recordDate = format(parseISO(record.production_date), 'yyyy-MM-dd');
       if (recordDate < from || recordDate > to) return;
@@ -726,11 +705,9 @@ const PartCost = () => {
       totalScrap: filtered.reduce((sum, r) => sum + r.total_scrap, 0),
       totalProductionCost: filtered.reduce((sum, r) => sum + r.total_production_cost, 0),
       totalScrapCost: filtered.reduce((sum, r) => sum + r.total_scrap_cost, 0),
-      avgPPM: filtered.length > 0
-        ? filtered.reduce((sum, r) => sum + r.ppm, 0) / filtered.length
-        : 0
+      avgPPM: scrapPPM(filtered.reduce((n,r) => n + r.total_quantity, 0), filtered.reduce((n,r) => n + r.total_scrap, 0))
     };
-  }, [filteredRecords, dailyRecords, productionLines, filters.dateRange]);
+  }, [filteredRecords, selectedRecords, productionLines, filters.dateRange]);
 
   return (
     <div className="space-y-6">
@@ -820,10 +797,10 @@ const PartCost = () => {
                   </Card>
                   <Card className="bg-gradient-to-br from-orange-50 to-orange-100">
                     <CardHeader className="pb-2">
-                      <CardTitle className="text-sm">Ortalama PPM</CardTitle>
+                      <CardTitle className="text-sm">Ağırlıklı PPM</CardTitle>
                     </CardHeader>
                     <CardContent>
-                      <div className="text-3xl font-bold text-orange-700">{Math.round(analysisData.avgPPM)}</div>
+                      <div className="text-3xl font-bold text-orange-700">{analysisData.avgPPM == null ? '—' : Math.round(analysisData.avgPPM)}</div>
                       <p className="text-xs text-muted-foreground mt-1">milyonda hata</p>
                     </CardContent>
                   </Card>

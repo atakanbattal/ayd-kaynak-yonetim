@@ -1,10 +1,10 @@
 // Sayfa boyutu sunucuda daha düşük olsa da alınan satır sayısı kadar ilerle.
-export async function readAllRows(createQuery) {
+export async function readAllRows(createQuery, keys = ['id']) {
   const rows = [];
   let total;
   do {
-    const { data, error, count } = await createQuery({ count: 'exact' })
-      .order('id').range(rows.length, rows.length + 999);
+    const query = keys.reduce((q, key) => q.order(key), createQuery({ count: 'exact' }));
+    const { data, error, count } = await query.range(rows.length, rows.length + 999);
     if (error) throw error;
     total ??= count;
     if (count == null || total !== count || (!data.length && rows.length < total)) {
@@ -12,7 +12,7 @@ export async function readAllRows(createQuery) {
     }
     rows.push(...data);
   } while (rows.length < total);
-  if (rows.length !== total || new Set(rows.map(r => r.id)).size !== total) {
+  if (rows.length !== total || new Set(rows.map(r => JSON.stringify(keys.map(k => r[k])))).size !== total) {
     throw new Error('Kayıtlar yükleme sırasında değişti. Lütfen tekrar deneyin.');
   }
   return rows;
