@@ -18,6 +18,9 @@ import { tr } from 'date-fns/locale';
 import { Combobox } from '@/components/ui/combobox';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 
+import WeldHistory from '@/components/WeldHistory';
+import { readAllRows } from '@/lib/readAllRows';
+
 const shiftOptions = [
     { value: '1', label: '1. Vardiya' },
     { value: '2', label: '2. Vardiya' },
@@ -65,11 +68,11 @@ const getShiftLabel = (value) => {
 };
 
 const MultiRowForm = ({ onSave, lines, employees }) => {
-    const [recordDate, setRecordDate] = useState(new Date().toISOString().split('T')[0]);
+    const [recordDate, setRecordDate] = useState(format(new Date(), 'yyyy-MM-dd'));
     const [shift, setShift] = useState('1');
 
     const [manualRows, setManualRows] = useState([{ id: 1, part_code: '', quantity: '', duration_seconds: '', line_id: null, description: '', operator_id: null }]);
-    const [repairRows, setRepairRows] = useState([{ id: 1, quantity: '', duration_seconds: '', repair_line_id: null, source_line_id: null, description: '', operator_id: null }]);
+    const [repairRows, setRepairRows] = useState([{ id: 1, part_code: '', quantity: '', duration_seconds: '', repair_line_id: null, source_line_id: null, description: '', operator_id: null }]);
 
     const employeeOptions = useMemo(() => employees.map(emp => ({
         value: emp.id,
@@ -86,7 +89,7 @@ const MultiRowForm = ({ onSave, lines, employees }) => {
 
     const addRow = (setter, isRepair = false) => {
         const newRow = isRepair
-            ? { id: Date.now(), quantity: '', duration_seconds: '', repair_line_id: null, source_line_id: null, description: '', operator_id: null }
+            ? { id: Date.now(), part_code: '', quantity: '', duration_seconds: '', repair_line_id: null, source_line_id: null, description: '', operator_id: null }
             : { id: Date.now(), part_code: '', quantity: '', duration_seconds: '', line_id: null, description: '', operator_id: null };
         setter(prev => [...prev, newRow]);
     };
@@ -224,6 +227,10 @@ const MultiRowForm = ({ onSave, lines, employees }) => {
                                         <Input className="h-10 border-gray-200 focus:border-orange-500 rounded-lg text-center" type="number" placeholder="0" value={row.duration_seconds} onChange={e => handleRowChange(setRepairRows, index, 'duration_seconds', e.target.value)} />
                                     </div>
                                     <div className="md:col-span-2 space-y-1">
+                                        <Label className="text-xs text-gray-500">Parça kodu</Label>
+                                        <Input placeholder="Kod" value={row.part_code} onChange={e => handleRowChange(setRepairRows, index, 'part_code', e.target.value)} />
+                                    </div>
+                                    <div className="md:col-span-2 space-y-1">
                                         <Label className="text-xs text-gray-500">Açıklama</Label>
                                         <Input className="h-10 border-gray-200 focus:border-orange-500 rounded-lg" placeholder="Opsiyonel" value={row.description} onChange={e => handleRowChange(setRepairRows, index, 'description', e.target.value)} />
                                     </div>
@@ -294,16 +301,14 @@ const EditRecordForm = ({ record, recordType, onSave, lines, employees }) => {
                     </div>
                 </div>
 
-                {recordType === 'manual' && (
-                    <div className="space-y-2">
+                <div className="space-y-2">
                         <Label className="text-sm font-semibold text-gray-700">Parça Kodu</Label>
                         <Input
-                            value={formData.part_code}
+                            value={formData.part_code || ''}
                             onChange={e => handleChange('part_code', e.target.value)}
                             className="h-11 border-gray-300 focus:border-indigo-500 rounded-lg font-medium"
                         />
                     </div>
-                )}
 
                 <div className="grid grid-cols-2 gap-5">
                     <div className="space-y-2">
@@ -421,8 +426,6 @@ const ManualDataTracking = () => {
     });
 
     // Yeni state'ler
-    const [partCodeSearch, setPartCodeSearch] = useState('');
-    const [partCodeSearchResults, setPartCodeSearchResults] = useState(null);
     const [showPartCodeSearch, setShowPartCodeSearch] = useState(false);
     const [employeeAnalysisPeriod, setEmployeeAnalysisPeriod] = useState('monthly'); // 'monthly' veya 'yearly'
 
@@ -475,64 +478,26 @@ const ManualDataTracking = () => {
             const from = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM-dd') : '2000-01-01';
             const to = filters.dateRange?.to ? format(filters.dateRange.to, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd');
 
-            // Aylık toplam verileri için ay listesi oluştur
-            const fromMonth = filters.dateRange?.from ? format(filters.dateRange.from, 'yyyy-MM') : '2000-01';
-            const toMonth = filters.dateRange?.to ? format(filters.dateRange.to, 'yyyy-MM') : format(new Date(), 'yyyy-MM');
-
-            // Tüm kayıtları almak için pagination ile fetch (Supabase max 1000 satır limiti var)
-            const fetchAllRecords = async (table, orderBy = 'record_date') => {
-                const pageSize = 1000;
-                let allData = [];
-                let page = 0;
-                let hasMore = true;
-
-                while (hasMore) {
-                    const { data, error } = await supabase
-                        .from(table)
-                        .select('*')
-                        .order(orderBy, { ascending: false })
-                        .range(page * pageSize, (page + 1) * pageSize - 1);
-
-                    if (error) throw error;
-                    if (data.length === 0) {
-                        hasMore = false;
-                    } else {
-                        allData = [...allData, ...data];
-                        hasMore = data.length === pageSize;
-                        page++;
-                    }
-                }
-                return { data: allData, error: null };
-            };
-
-            const [manualData, repairData, linesData, employeesData, monthlyData, dailyData, dailyLineData, productionCountsData] = await Promise.all([
-                supabase.from('manual_production_records').select('*').gte('record_date', from).lte('record_date', to),
-                supabase.from('repair_records').select('*').gte('record_date', from).lte('record_date', to),
+            const history = table => readAllRows(options => supabase.from(table).select('*', options).order('record_date', { ascending: false }));
+            const [allManual, allRepair, linesData, employeesData, monthlyData, dailyData, dailyLineData, productionCountsData] = await Promise.all([
+                history('manual_production_records'),
+                history('repair_records'),
                 supabase.from('lines').select('*').eq('deleted', false),
-                supabase.from('employees').select('*').eq('is_active', true),
+                supabase.from('employees').select('*'),
                 supabase.from('monthly_production_totals').select('*'), // Tüm aylık toplamları al (detaylı analiz için)
                 supabase.from('daily_production_totals').select('*'),
                 supabase.from('daily_production_counts').select('*'),
                 supabase.from('production_counts').select('*')
             ]);
 
-            // Tüm kayıtları pagination ile al (detaylı analiz için)
-            const [allManualData, allRepairData] = await Promise.all([
-                fetchAllRecords('manual_production_records'),
-                fetchAllRecords('repair_records')
-            ]);
-
-            if (manualData.error) throw manualData.error;
-            if (repairData.error) throw repairData.error;
-            if (allManualData.error) throw allManualData.error;
-            if (allRepairData.error) throw allRepairData.error;
+            const inRange = row => row.record_date >= from && row.record_date <= to;
             if (linesData.error) throw linesData.error;
             if (employeesData.error) throw employeesData.error;
             // monthlyData ve dailyData error'ı kontrol etme - tablo yoksa oluşturulacak
 
             // Tüm kayıtları state'e kaydet (modal için)
-            setAllManualRecords(allManualData.data || []);
-            setAllRepairRecords(allRepairData.data || []);
+            setAllManualRecords(allManual);
+            setAllRepairRecords(allRepair);
 
             // Hat verilerini maliyet bilgileri ile formatla
             const linesWithCosts = linesData.data.map(line => {
@@ -585,8 +550,8 @@ const ManualDataTracking = () => {
             const employeeMap = new Map(employeesData.data.map(e => [e.id, `${e.first_name} ${e.last_name}`]));
             const lineMap = new Map(linesData.data.map(l => [l.id, l.name]));
 
-            setManualRecords(manualData.data.map(rec => ({ ...rec, operator_name: employeeMap.get(rec.operator_id) || 'N/A', line_name: lineMap.get(rec.line_id) || 'N/A' })));
-            setRepairRecords(repairData.data.map(rec => ({ ...rec, operator_name: employeeMap.get(rec.operator_id) || 'N/A', source_line_name: lineMap.get(rec.source_line_id) || 'N/A', repair_line_name: lineMap.get(rec.repair_line_id) || 'N/A' })));
+            setManualRecords(allManual.filter(inRange).map(rec => ({ ...rec, operator_name: employeeMap.get(rec.operator_id) || 'N/A', line_name: lineMap.get(rec.line_id) || 'N/A' })));
+            setRepairRecords(allRepair.filter(inRange).map(rec => ({ ...rec, operator_name: employeeMap.get(rec.operator_id) || 'N/A', source_line_name: lineMap.get(rec.source_line_id) || 'N/A', repair_line_name: lineMap.get(rec.repair_line_id) || 'N/A' })));
 
         } catch (error) {
             toast({ title: "Veri yüklenemedi", description: error.message, variant: "destructive" });
@@ -627,6 +592,7 @@ const ManualDataTracking = () => {
                     operator_id: r.operator_id,
                     quantity: Number(r.quantity),
                     duration_seconds: Number(r.duration_seconds) || 0,
+                    part_code: r.part_code?.trim() || null,
                     repair_line_id: r.repair_line_id,
                     source_line_id: r.source_line_id,
                     description: r.description,
@@ -2221,77 +2187,6 @@ const ManualDataTracking = () => {
         setViewingDetails(details);
     };
 
-    // Parça kodu ile arama fonksiyonu - Tüm detayları içeren gelişmiş arama
-    const handlePartCodeSearch = useCallback(() => {
-        if (!partCodeSearch.trim()) {
-            toast({ title: "Uyarı", description: "Lütfen bir parça kodu girin.", variant: "default" });
-            return;
-        }
-
-        const searchTerm = partCodeSearch.trim().toUpperCase();
-
-        // Manuel kayıtları bul
-        const manualResults = [...allManualRecords]
-            .filter(r => r.part_code && r.part_code.toUpperCase().includes(searchTerm))
-            .map(r => {
-                const line = lines.find(l => l.id === r.line_id);
-                const operator = employees.find(e => e.id === r.operator_id);
-                return {
-                    ...r,
-                    recordType: 'manual',
-                    line,
-                    operator,
-                    cost: getManualRecordCost(r),
-                    durationSeconds: toSafeNumber(r.duration_seconds)
-                };
-            });
-
-        // Tamir kayıtlarını bul (parça kodu olmayabilir ama kontrol edelim)
-        const repairResults = [...allRepairRecords]
-            .filter(r => {
-                // Tamir kayıtlarında part_code genelde yok ama description'da olabilir
-                return (r.part_code && r.part_code.toUpperCase().includes(searchTerm)) ||
-                    (r.description && r.description.toUpperCase().includes(searchTerm));
-            })
-            .map(r => {
-                const repairLine = lines.find(l => l.id === r.repair_line_id);
-                const sourceLine = lines.find(l => l.id === r.source_line_id);
-                const operator = employees.find(e => e.id === r.operator_id);
-                return {
-                    ...r,
-                    recordType: 'repair',
-                    repairLine,
-                    sourceLine,
-                    operator,
-                    cost: getRepairRecordCost(r),
-                    durationSeconds: toSafeNumber(r.duration_seconds)
-                };
-            });
-
-        const allResults = [...manualResults, ...repairResults]
-            .sort((a, b) => new Date(b.record_date) - new Date(a.record_date));
-
-        // İstatistikler hesapla
-        const stats = {
-            totalRecords: allResults.length,
-            totalQuantity: allResults.reduce((sum, r) => sum + (r.quantity || 0), 0),
-            totalCost: allResults.reduce((sum, r) => sum + (r.cost || 0), 0),
-            manualCount: manualResults.length,
-            repairCount: repairResults.length,
-            uniqueDates: new Set(allResults.map(r => r.record_date)).size,
-            uniqueOperators: new Set(allResults.map(r => r.operator_id).filter(Boolean)).size,
-            uniqueLines: new Set([...manualResults.map(r => r.line_id), ...repairResults.map(r => r.repair_line_id)].filter(Boolean)).size
-        };
-
-        if (allResults.length > 0) {
-            setPartCodeSearchResults({ results: allResults, stats });
-            setShowPartCodeSearch(true);
-        } else {
-            setPartCodeSearchResults(null);
-            toast({ title: "Sonuç Bulunamadı", description: "Arama kriterinize uygun kayıt bulunamadı.", variant: "default" });
-        }
-    }, [allManualRecords, allRepairRecords, employees, getManualRecordCost, getRepairRecordCost, lines, partCodeSearch, toast]);
-
     // Aylık/yıllık personel analizi
     const employeeAnalysisData = useMemo(() => {
         const periodStart = employeeAnalysisPeriod === 'monthly'
@@ -2365,9 +2260,12 @@ const ManualDataTracking = () => {
                             <CardTitle className="flex items-center"><BookUser className="mr-2 h-5 w-5" />Manuel Veri Takip</CardTitle>
                             <CardDescription>Manuel ve tamir hatlarındaki üretim verilerini ve maliyetlerini takip edin.</CardDescription>
                         </div>
+                        <Button onClick={() => setShowPartCodeSearch(true)}><Search className="mr-2 h-4 w-4"/>Parça Ara</Button>
                     </div>
                 </CardHeader>
             </Card>
+            <WeldHistory open={showPartCodeSearch} onOpenChange={setShowPartCodeSearch} manual={allManualRecords} repairs={allRepairRecords}
+                employees={employees} lines={lines} manualCost={getManualRecordCost} repairCost={getRepairRecordCost} loading={loading} />
 
             <Tabs defaultValue="data" className="w-full" onValueChange={() => window.dispatchEvent(new CustomEvent(CLOSE_DATE_PICKERS_EVENT))}>
                 <TabsList className="grid w-full grid-cols-2">
@@ -2651,7 +2549,7 @@ const ManualDataTracking = () => {
                                 </div>
                             </DialogHeader>
                             <div className="p-1 bg-gray-50 h-[650px]">
-                                <MultiRowForm onSave={handleMultiSave} lines={lines} employees={employees} />
+                                <MultiRowForm onSave={handleMultiSave} lines={lines} employees={employees.filter(e => e.is_active)} />
                             </div>
                         </DialogContent>
                     </Dialog>
@@ -3494,107 +3392,7 @@ const ManualDataTracking = () => {
                         </CardContent>
                     </Card>
 
-                    {/* Parça Kodu Arama */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>Parça Kodu ile Arama</CardTitle>
-                            <CardDescription>Bir parça kodunun ne zaman üretildiğini bulun</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            <div className="flex gap-2">
-                                <Input
-                                    placeholder="Parça kodu girin (örn: BH123)"
-                                    value={partCodeSearch}
-                                    onChange={(e) => setPartCodeSearch(e.target.value)}
-                                    onKeyPress={(e) => e.key === 'Enter' && handlePartCodeSearch()}
-                                    className="flex-1"
-                                />
-                                <Button onClick={handlePartCodeSearch}><Search className="h-4 w-4 mr-2" />Ara</Button>
-                            </div>
-                            {partCodeSearchResults && partCodeSearchResults.results && partCodeSearchResults.results.length > 0 && (
-                                <div className="mt-4 space-y-4">
-                                    {/* İstatistikler */}
-                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                        <Card className="bg-blue-50">
-                                            <CardContent className="p-4">
-                                                <p className="text-xs text-gray-600">Toplam Kayıt</p>
-                                                <p className="text-2xl font-bold text-blue-700">{partCodeSearchResults?.stats?.totalRecords || 0}</p>
-                                            </CardContent>
-                                        </Card>
-                                        <Card className="bg-green-50">
-                                            <CardContent className="p-4">
-                                                <p className="text-xs text-gray-600">Toplam Adet</p>
-                                                <p className="text-2xl font-bold text-green-700">{(partCodeSearchResults?.stats?.totalQuantity || 0).toLocaleString('tr-TR')}</p>
-                                            </CardContent>
-                                        </Card>
-                                        <Card className="bg-purple-50">
-                                            <CardContent className="p-4">
-                                                <p className="text-xs text-gray-600">Toplam Maliyet</p>
-                                                <p className="text-2xl font-bold text-purple-700">{formatCurrency(partCodeSearchResults?.stats?.totalCost || 0)}</p>
-                                            </CardContent>
-                                        </Card>
-                                        <Card className="bg-orange-50">
-                                            <CardContent className="p-4">
-                                                <p className="text-xs text-gray-600">Farklı Tarih</p>
-                                                <p className="text-2xl font-bold text-orange-700">{partCodeSearchResults?.stats?.uniqueDates || 0}</p>
-                                            </CardContent>
-                                        </Card>
-                                    </div>
-
-                                    {/* Detaylı Tablo */}
-                                    <div className="max-h-96 overflow-y-auto border rounded-lg">
-                                        <table className="w-full text-sm">
-                                            <thead className="bg-gray-50 sticky top-0">
-                                                <tr>
-                                                    <th className="px-3 py-2 text-left">Tarih/Saat</th>
-                                                    <th className="px-3 py-2 text-left">Tip</th>
-                                                    <th className="px-3 py-2 text-left">Vardiya</th>
-                                                    <th className="px-3 py-2 text-left">Operatör</th>
-                                                    <th className="px-3 py-2 text-left">Hat</th>
-                                                    <th className="px-3 py-2 text-right">Adet</th>
-                                                    <th className="px-3 py-2 text-right">Süre (sn)</th>
-                                                    <th className="px-3 py-2 text-right">Maliyet</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {(partCodeSearchResults?.results || []).map((r, idx) => (
-                                                    <tr key={idx} className="border-b hover:bg-gray-50">
-                                                        <td className="px-3 py-2">
-                                                            <div className="flex flex-col">
-                                                                <span>{format(new Date(r.record_date), 'dd.MM.yyyy', { locale: tr })}</span>
-                                                                {r.created_at && (
-                                                                    <span className="text-xs text-gray-500">{format(new Date(r.created_at), 'HH:mm:ss')}</span>
-                                                                )}
-                                                            </div>
-                                                        </td>
-                                                        <td className="px-3 py-2">
-                                                            <span className={`px-2 py-1 rounded text-xs ${r.recordType === 'manual' ? 'bg-blue-100 text-blue-700' : 'bg-orange-100 text-orange-700'
-                                                                }`}>
-                                                                {r.recordType === 'manual' ? 'Manuel' : 'Tamir'}
-                                                            </span>
-                                                        </td>
-                                                        <td className="px-3 py-2">{getShiftLabel(r.shift)}</td>
-                                                        <td className="px-3 py-2">
-                                                            {r.operator ? `${r.operator.first_name} ${r.operator.last_name}` : 'N/A'}
-                                                        </td>
-                                                        <td className="px-3 py-2">
-                                                            {r.recordType === 'manual'
-                                                                ? (r.line?.name || 'N/A')
-                                                                : (r.repairLine?.name ? `${r.sourceLine?.name || 'N/A'} → ${r.repairLine.name}` : 'N/A')
-                                                            }
-                                                        </td>
-                                                        <td className="px-3 py-2 text-right font-semibold">{r.quantity}</td>
-                                                        <td className="px-3 py-2 text-right">{toSafeNumber(r.duration_seconds ?? r.durationSeconds)}</td>
-                                                        <td className="px-3 py-2 text-right font-semibold text-green-600">{formatCurrency(r.cost || 0)}</td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                </div>
-                            )}
-                        </CardContent>
-                    </Card>
+                    <Button variant="outline" onClick={() => setShowPartCodeSearch(true)}><Search className="mr-2 h-4 w-4"/>Parça Ara</Button>
 
                     {/* BH Kodu ile Başlayan Top20 Parça */}
                     {analysisSummary.bhTopParts.length > 0 && (

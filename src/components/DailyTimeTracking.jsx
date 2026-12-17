@@ -16,6 +16,9 @@ import { ResponsiveContainer, BarChart, Bar, CartesianGrid, XAxis, YAxis, Toolti
 import { format, startOfMonth, endOfMonth, startOfWeek, endOfWeek, startOfDay, endOfDay, parseISO, subDays } from 'date-fns';
 import { tr } from 'date-fns/locale';
 
+import ProductionReports from '@/components/ProductionReports';
+import { readAllRows } from '@/lib/readAllRows';
+
 const CHART_COLORS = {
     actual: '#4f46e5',
     ifs: '#9333ea',
@@ -180,8 +183,10 @@ const hasDailyTimeEntryContent = (record) => {
         || numericValues.some((value) => value !== null && value !== undefined && String(value).trim() !== '');
 };
 
+const stationKeyFor = record => [normalizeText(record.robot_no) || record.robot_id, record.station].join('-');
+
 const getDailyTimeRecordKey = (record) => {
-    const stationKey = record?.robot_id ? `${record.robot_id}-${record.station}` : `${record?.robot_no}-${record.station}`;
+    const stationKey = stationKeyFor(record);
     return record?.record_date ? `${record.record_date}-${stationKey}` : stationKey;
 };
 
@@ -204,37 +209,11 @@ const buildUniqueDailyTimeRecords = (records) => {
     return Array.from(uniqueMap.values());
 };
 
-const fetchAllDailyTimeTrackingRecords = async (filters = {}) => {
-    const pageSize = 1000;
-    let from = 0;
-    const allRecords = [];
-
-    while (true) {
-        let query = supabase
-            .from('daily_time_tracking')
-            .select('*')
-            .range(from, from + pageSize - 1)
-            .order('record_date', { ascending: false })
-            .order('updated_at', { ascending: false });
-
-        if (filters.record_date) {
-            query = query.eq('record_date', filters.record_date);
-        }
-
-        const { data, error } = await query;
-        if (error) throw error;
-
-        allRecords.push(...(data || []));
-
-        if (!data || data.length < pageSize) {
-            break;
-        }
-
-        from += pageSize;
-    }
-
-    return allRecords;
-};
+const fetchAllDailyTimeTrackingRecords = (filters = {}) => readAllRows(options => {
+    const query = supabase.from('daily_time_tracking').select('*', options)
+        .order('record_date', { ascending: false }).order('updated_at', { ascending: false });
+    return filters.record_date ? query.eq('record_date', filters.record_date) : query;
+});
 
 const filterAndSortDailyTimeRecords = (records, {
     dateRange,
@@ -1053,13 +1032,13 @@ const DailyTimeTracking = () => {
     const [showDialog, setShowDialog] = useState(false);
     const [editingRecord, setEditingRecord] = useState(null);
     const [deleteConfirm, setDeleteConfirm] = useState(null);
-    const [viewMode, setViewMode] = useState('template'); // 'template' | 'list' - varsayılan veri girişi
-    const [templateDate, setTemplateDate] = useState(new Date().toISOString().split('T')[0]);
+    const [viewMode, setViewMode] = useState('template');
+    const [templateDate, setTemplateDate] = useState(format(new Date(), 'yyyy-MM-dd'));
     const [templatePanelMode, setTemplatePanelMode] = useState('entry');
     const [isSavingTemplate, setIsSavingTemplate] = useState(false);
 
     const [formState, setFormState] = useState({
-        record_date: new Date().toISOString().split('T')[0],
+        record_date: format(new Date(), 'yyyy-MM-dd'),
         robot_no: '',
         station: '',
         line_id: '',
@@ -1095,7 +1074,7 @@ const DailyTimeTracking = () => {
             setRobots(robotsData.data || []);
 
             const lineMap = new Map((linesData.data || []).map(l => [l.id, l.name]));
-            setRecords((recordsData || []).map(r => ({
+            setRecords(recordsData.map(r => ({
                 ...r,
                 line_name: lineMap.get(r.line_id) || 'N/A'
             })));
@@ -1167,6 +1146,7 @@ const DailyTimeTracking = () => {
     }, [robots, lineMap]);
 
     // Taslak için mevcut kayıtları yükle ve birleştir
+    const [hasDraft, setHasDraft] = useState(false);
     const [templateData, setTemplateData] = useState([]);
     const [templateLoading, setTemplateLoading] = useState(false);
     /** Seçili tarihte DB'de kayıt yokken taslak hangi günden kopyalandı (yyyy-MM-dd) — yoksa null */
@@ -1185,7 +1165,7 @@ const DailyTimeTracking = () => {
 
             if (hasSavedRowsForDate) {
                 buildUniqueDailyTimeRecords(data || []).forEach(rec => {
-                    const key = rec.robot_id ? `${rec.robot_id}-${rec.station}` : `${rec.robot_no}-${rec.station}`;
+                    const key = stationKeyFor(rec);
                     existingMap.set(key, rec);
                 });
             } else {
@@ -1203,7 +1183,7 @@ const DailyTimeTracking = () => {
                         continue;
                     }
                     prevUnique.forEach(rec => {
-                        const key = rec.robot_id ? `${rec.robot_id}-${rec.station}` : `${rec.robot_no}-${rec.station}`;
+                        const key = stationKeyFor(rec);
                         existingMap.set(key, rec);
                     });
                     copyFromPreviousDay = true;
@@ -1213,7 +1193,7 @@ const DailyTimeTracking = () => {
             }
 
             const merged = templateRows.map(row => {
-                const key = row.robot_id ? `${row.robot_id}-${row.station}` : `${row.robot_no}-${row.station}`;
+                const key = stationKeyFor(row);
                 const existing = existingMap.get(key);
                 if (existing) {
                     return {
@@ -1245,12 +1225,13 @@ const DailyTimeTracking = () => {
     }, [templateRows, toast]);
 
     useEffect(() => {
-        if (viewMode === 'template' && templateRows.length > 0) {
+        if (!hasDraft && viewMode === 'template' && templateRows.length > 0) {
             loadTemplateForDate(templateDate);
         }
-    }, [viewMode, templateDate, templateRows.length, loadTemplateForDate]);
+    }, [viewMode, templateDate, templateRows.length, loadTemplateForDate, hasDraft]);
 
     const updateTemplateRow = (key, field, value) => {
+        setHasDraft(true);
         setTemplateData(prev => prev.map(r => r.key === key ? { ...r, [field]: value } : r));
     };
 
@@ -1289,7 +1270,8 @@ const DailyTimeTracking = () => {
         try {
             const { data: existingRecords, error: existingError } = await supabase
                 .from('daily_time_tracking')
-                .select('id, robot_id, robot_no, station')
+                .select('id, robot_id, robot_no, station, updated_at')
+                .order('updated_at', { ascending: false, nullsFirst: false })
                 .eq('record_date', templateDate);
 
             if (existingError) throw existingError;
@@ -1315,14 +1297,16 @@ const DailyTimeTracking = () => {
 
             const rowsToSave = preparedRows.filter((item) => item.hasContent);
             const idsToDelete = [...new Set(preparedRows
-                .filter((item) => !item.hasContent)
-                .flatMap((item) => item.existingMatches.map((record) => record.id))
+                .filter(item => !item.hasContent && item.row.existingId)
+                .map(item => item.row.existingId)
                 .filter(Boolean))];
 
             if (rowsToSave.length === 0 && idsToDelete.length === 0) {
                 toast({ title: 'Uyarı', description: 'Kaydedilecek bir veri bulunamadı.', variant: 'default' });
                 return;
             }
+
+            if (idsToDelete.length && !window.confirm(idsToDelete.length + ' boşaltılmış kayıt silinecek. Kaydetmek istiyor musunuz?')) return;
 
             if (idsToDelete.length > 0) {
                 const { error: deleteEmptyError } = await supabase
@@ -1336,7 +1320,7 @@ const DailyTimeTracking = () => {
             for (const { row, existingMatches } of rowsToSave) {
                 const partDur = row.part_duration ? parseFloat(row.part_duration) : null;
                 const ifsDur = row.ifs_duration ? parseFloat(row.ifs_duration) : null;
-                const primaryExistingRecord = existingMatches[0];
+                const primaryExistingRecord = existingMatches.find(r => r.id === row.existingId) || existingMatches[0];
                 const payload = {
                     record_date: templateDate,
                     robot_no: row.robot_no,
@@ -1358,17 +1342,6 @@ const DailyTimeTracking = () => {
 
                     if (updateError) throw updateError;
 
-                    if (existingMatches.length > 1) {
-                        const duplicateIds = existingMatches.slice(1).map((record) => record.id);
-                        if (duplicateIds.length > 0) {
-                            const { error: duplicateDeleteError } = await supabase
-                                .from('daily_time_tracking')
-                                .delete()
-                                .in('id', duplicateIds);
-
-                            if (duplicateDeleteError) throw duplicateDeleteError;
-                        }
-                    }
                 } else {
                     const { error: insertError } = await supabase
                         .from('daily_time_tracking')
@@ -1382,7 +1355,7 @@ const DailyTimeTracking = () => {
             toast({ title: 'Başarılı', description: saveSummary });
             logAction('SAVE_TEMPLATE_DAILY_TIME', `${templateDate}: ${saveSummary}`, user);
             await fetchData();
-            await loadTemplateForDate(templateDate);
+            setHasDraft(false);
             setTemplatePanelMode('preview');
         } catch (error) {
             toast({ title: 'Kayıt Başarısız', description: error.message, variant: 'destructive' });
@@ -1393,7 +1366,7 @@ const DailyTimeTracking = () => {
 
     const resetForm = useCallback(() => {
         setFormState({
-            record_date: new Date().toISOString().split('T')[0],
+            record_date: format(new Date(), 'yyyy-MM-dd'),
             robot_no: '',
             station: '',
             line_id: '',
@@ -1459,10 +1432,16 @@ const DailyTimeTracking = () => {
             return;
         }
 
-        const matchedRobot = robots.find(r => r.name === formState.robot_no.trim());
+        const matchedRobot = robots.find(r => normalizeText(r.name) === normalizeText(formState.robot_no));
+        const collision = records.some(r => r.id !== editingRecord?.id && r.record_date === formState.record_date &&
+            stationKeyFor(r) === stationKeyFor(formState));
+        if (collision && (!editingRecord || getDailyTimeRecordKey(editingRecord) !== getDailyTimeRecordKey(formState))) {
+            toast({ title: 'Bu tarih, robot ve istasyon için kayıt var. Mevcut kaydı düzenleyin.', variant: 'destructive' });
+            return;
+        }
         const dataToSave = {
             record_date: formState.record_date,
-            robot_no: formState.robot_no.trim(),
+            robot_no: matchedRobot?.name || formState.robot_no.trim(),
             robot_id: matchedRobot?.id || null,
             station: Number(formState.station),
             line_id: formState.line_id,
@@ -1886,7 +1865,7 @@ const DailyTimeTracking = () => {
                     </div>
                 </div>
                 <div className="flex gap-2 flex-wrap">
-                    <div className="flex rounded-lg border border-gray-200 p-1 bg-gray-50">
+                    <div className="flex flex-wrap rounded-lg border border-gray-200 p-1 bg-gray-50">
                         <Button
                             variant={viewMode === 'template' ? 'default' : 'ghost'}
                             size="sm"
@@ -1903,13 +1882,18 @@ const DailyTimeTracking = () => {
                         >
                             <List className="h-4 w-4 mr-1" /> Analiz ve Liste
                         </Button>
+                        <Button size="sm" variant={viewMode === 'reports' ? 'default' : 'ghost'} onClick={() => setViewMode('reports')}>
+                            <FileText className="h-4 w-4 mr-1" />Üretim Raporları
+                        </Button>
                     </div>
+                    {viewMode !== 'reports' && <>
                     <Button variant="outline" onClick={handleExport}>
                         <Download className="h-4 w-4 mr-2" />CSV İndir
                     </Button>
                     <Button variant="outline" onClick={handleGenerateReport}>
                         <FileText className="h-4 w-4 mr-2" />Rapor Al
                     </Button>
+                    </>}
                     {viewMode === 'list' && (
                         <Button onClick={() => openDialog()}>
                             <Plus className="h-4 w-4 mr-2" />Yeni Kayıt
@@ -1918,6 +1902,7 @@ const DailyTimeTracking = () => {
                 </div>
             </div>
 
+            {viewMode === 'reports' && <ProductionReports records={records} />}
             {/* Veri Girişi Modu */}
             {viewMode === 'template' && (
                 <Card>
@@ -1934,7 +1919,12 @@ const DailyTimeTracking = () => {
                                 <Input
                                     type="date"
                                     value={templateDate}
-                                    onChange={e => setTemplateDate(e.target.value)}
+                                    disabled={templateLoading || isSavingTemplate}
+                                    onChange={e => {
+                                        if (!e.target.value || (hasDraft && !window.confirm('Tarih değişirse kaydedilmemiş girişler silinecek. Devam edilsin mi?'))) return;
+                                        setHasDraft(false);
+                                        setTemplateDate(e.target.value);
+                                    }}
                                     className="w-[160px] h-10"
                                 />
                                 <div className="flex rounded-lg border border-gray-200 bg-gray-50 p-1">
@@ -1945,7 +1935,6 @@ const DailyTimeTracking = () => {
                                         className={templatePanelMode === 'entry' ? 'bg-indigo-600' : ''}
                                         onClick={() => {
                                             setTemplatePanelMode('entry');
-                                            loadTemplateForDate(templateDate);
                                         }}
                                     >
                                         Veri Girişi
@@ -1974,7 +1963,6 @@ const DailyTimeTracking = () => {
                                         variant="outline"
                                         onClick={() => {
                                             setTemplatePanelMode('entry');
-                                            loadTemplateForDate(templateDate);
                                         }}
                                     >
                                         Düzenlemeye Dön

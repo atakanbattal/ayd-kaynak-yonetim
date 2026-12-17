@@ -13,7 +13,7 @@ const ExamResults = ({ trainingId, passingGrade }) => {
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
 
-  const maxScore = useMemo(() => questions.reduce((sum, q) => sum + q.points, 0), [questions]);
+  const maxScore = useMemo(() => questions.reduce((sum, q) => sum + Number(q.points), 0), [questions]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -57,31 +57,8 @@ const ExamResults = ({ trainingId, passingGrade }) => {
   }, [fetchData]);
 
   const handleScoreChange = (participantId, score) => {
-    // Score'u string olarak tut, böylece kullanıcı rahatça yazabilir
-    // Sadece kayıt sırasında validasyon yap
-    let newScore = score;
-    
-    // Boş string'i olduğu gibi kabul et
-    if (score === '' || score === null) {
-      newScore = '';
-    } else {
-      // Sadece sayısal karakterleri ve nokta/virgülü kabul et
-      const cleanedScore = score.replace(',', '.').replace(/[^0-9.]/g, '');
-      const numericValue = parseFloat(cleanedScore);
-      
-      if (!isNaN(numericValue)) {
-        // maxScore 0'dan büyükse sınırla, değilse sadece 0 veya pozitif olmasını kontrol et
-        if (maxScore > 0) {
-          newScore = Math.min(Math.max(0, numericValue), maxScore);
-        } else {
-          // maxScore 0 veya tanımsızsa, sadece pozitif değerleri kabul et (üst sınır yok)
-          newScore = Math.max(0, numericValue);
-        }
-      } else {
-        newScore = '';
-      }
-    }
-    
+    const newScore = score.replace(',', '.');
+    if (!/^\d*(?:\.\d*)?$/.test(newScore) || Number(newScore) > (maxScore || 100)) return;
     setResults(prev => prev.map(r => r.participant_id === participantId ? { ...r, score: newScore } : r));
   };
 
@@ -153,7 +130,7 @@ const ExamResults = ({ trainingId, passingGrade }) => {
         <div className="flex justify-between items-center">
           <div>
             <CardTitle>Sınav Sonuçları Girişi</CardTitle>
-            <CardDescription>Katılımcıların sınav notlarını girin. Maksimum Puan: {maxScore}</CardDescription>
+            <CardDescription>Katılımcıların sınav notlarını girin. En yüksek puan {maxScore || 100}</CardDescription>
           </div>
           <Button onClick={handleSaveResults}><Save className="mr-2 h-4 w-4" />Tümünü Kaydet</Button>
         </div>
@@ -177,7 +154,7 @@ const ExamResults = ({ trainingId, passingGrade }) => {
               <tbody className="bg-white divide-y divide-gray-200">
                 {results.map(r => {
                   // Score'u number'a çevir ve validate et
-                  const scoreValue = r.score !== '' && r.score !== null ? Number(r.score) : null;
+                  const scoreValue = r.score !== '' && r.score !== null && Number.isFinite(Number(r.score)) ? Number(r.score) : null;
                   
                   // Yüzde hesaplama: maxScore > 0 ise normal hesapla, değilse girilen notu doğrudan yüzde olarak kabul et
                   let percentage = 0;

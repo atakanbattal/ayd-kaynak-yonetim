@@ -82,6 +82,7 @@ const ParticipantManager = ({ trainingId }) => {
   };
 
   const handleRemoveParticipant = async (participantId) => {
+    if (!window.confirm('Katılımcı eğitimden çıkarılsın mı? İlişkili sınav ve sertifika kayıtları etkilenebilir.')) return;
     const { error } = await supabase.from('training_participants').delete().eq('id', participantId);
     if (error) {
       toast({ title: 'Hata', description: 'Katılımcı kaldırılamadı.', variant: 'destructive' });
@@ -101,7 +102,7 @@ const ParticipantManager = ({ trainingId }) => {
       toast({ title: 'Hata', description: 'Durum güncellenemedi.', variant: 'destructive' });
     } else {
       toast({ title: 'Başarılı', description: 'Katılım durumu güncellendi.' });
-      fetchData();
+      setParticipants(prev => prev.map(p => p.id === participantId ? { ...p, participation_status: status } : p));
     }
   };
 
@@ -113,7 +114,7 @@ const ParticipantManager = ({ trainingId }) => {
     <Card>
       <CardHeader>
         <CardTitle>Katılımcı Yönetimi</CardTitle>
-        <CardDescription>Eğitime katılacak personelleri yönetin.</CardDescription>
+        <CardDescription>{participants.length} kayıt · {participants.filter(p => p.participation_status === 'Katıldı').length} katıldı · {participants.filter(p => p.participation_status === 'Bekleniyor').length} bekliyor</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="space-y-4">
@@ -154,7 +155,7 @@ const ParticipantManager = ({ trainingId }) => {
             </Button>
           </div>
 
-          <div className="border rounded-lg mt-4">
+          <div className="border rounded-lg mt-4 overflow-auto">
             <table className="w-full">
               <thead className="bg-gray-50">
                 <tr>
@@ -167,8 +168,8 @@ const ParticipantManager = ({ trainingId }) => {
               <tbody className="bg-white divide-y divide-gray-200">
                 {participants.map(p => (
                   <tr key={p.id}>
-                    <td className="px-4 py-2 whitespace-nowrap text-sm font-medium">{p.employee.first_name} {p.employee.last_name}</td>
-                    <td className="px-4 py-2 whitespace-nowrap text-sm">{p.employee.registration_number}</td>
+                    <td className="px-4 py-2 whitespace-nowrap text-sm font-medium">{p.employee?.first_name} {p.employee?.last_name}</td>
+                    <td className="px-4 py-2 whitespace-nowrap text-sm">{p.employee?.registration_number}</td>
                     <td className="px-4 py-2 whitespace-nowrap text-sm">
                       <Select value={p.participation_status} onValueChange={(status) => handleStatusChange(p.id, status)}>
                         <SelectTrigger className="w-[150px] h-8 text-xs">

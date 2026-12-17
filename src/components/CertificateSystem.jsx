@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
     import { Loader2, Award, Download, RefreshCw } from 'lucide-react';
     import { openPrintWindow } from '@/lib/utils';
 
-    const CertificateSystem = ({ trainingId, trainingName, trainer }) => {
+    const CertificateSystem = ({ trainingId, trainingName, trainer, canceled, examRequired, passingGrade }) => {
       const [certificates, setCertificates] = useState([]);
       const [successfulParticipants, setSuccessfulParticipants] = useState([]);
       const [allParticipants, setAllParticipants] = useState([]);
@@ -16,13 +16,10 @@ import React, { useState, useEffect, useCallback } from 'react';
       const fetchData = useCallback(async () => {
         setLoading(true);
         
-        // Başarılı katılımcılar
-        const { data: resultsData, error: resultsError } = await supabase
-          .from('training_exam_results')
-          .select('id, participant_id, participant:training_participants(id, employee:employees(id, first_name, last_name))')
-          .eq('training_id', trainingId)
-          .eq('status', 'Başarılı');
-        
+        const { data: resultsData, error: resultsError } = examRequired
+          ? await supabase.from('training_exam_results').select('participant_id,percentage,status').eq('training_id', trainingId)
+          : { data: [] };
+
         // Kayıtlı katılımcılar (Bekleniyor + Katıldı; Katılmadı hariç — sertifika verilmeyecekler)
         const { data: allParticipantsData, error: allParticipantsError } = await supabase
           .from('training_participants')
@@ -38,64 +35,41 @@ import React, { useState, useEffect, useCallback } from 'react';
         if (resultsError || certsError || allParticipantsError) {
           toast({ title: 'Hata', description: 'Veriler alınamadı.', variant: 'destructive' });
         } else {
-          setSuccessfulParticipants(resultsData || []);
+          setSuccessfulParticipants(resultsData.filter(r => r.percentage != null
+            ? Number(r.percentage) >= Number(passingGrade) : r.status === 'Başarılı'));
           setAllParticipants(allParticipantsData || []);
           setCertificates(certsData || []);
         }
         setLoading(false);
-      }, [trainingId, toast]);
+      }, [trainingId, toast, examRequired, passingGrade]);
     
       useEffect(() => {
         fetchData();
       }, [fetchData]);
     
+      const [issuing, setIssuing] = useState(false);
+      const eligible = canceled ? [] : allParticipants.filter(p => p.participation_status === 'Katıldı' &&
+        (!examRequired || successfulParticipants.some(r => r.participant_id === p.id)) &&
+        !certificates.some(c => c.participant_id === p.id));
+
       const handleGenerateCertificates = async () => {
-        const certsToCreate = successfulParticipants
-          .filter(p => p.participant_id && !certificates.some(c => c.participant_id === p.participant_id))
+        if (issuing || !eligible.length) return;
+        setIssuing(true);
+        const certsToCreate = eligible
           .map(p => ({
             training_id: trainingId,
-            participant_id: p.participant_id,
-            certificate_number: `AYD-CERT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000).padStart(4, '0')}`,
+            participant_id: p.id,
+            certificate_number: `AYD-CERT-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
             issue_date: new Date().toISOString(),
           }));
     
-        if (certsToCreate.length === 0) {
-          toast({ title: 'Bilgi', description: 'Oluşturulacak yeni sertifika bulunmuyor.' });
-          return;
-        }
-    
         const { error } = await supabase.from('training_certificates').insert(certsToCreate);
     
+        setIssuing(false);
         if (error) {
           toast({ title: 'Hata', description: error.message || 'Sertifikalar oluşturulamadı.', variant: 'destructive' });
         } else {
           toast({ title: 'Başarılı', description: `${certsToCreate.length} adet yeni sertifika kaydı oluşturuldu.` });
-          fetchData();
-        }
-      };
-      
-      // Tüm katılımcılar için sertifika oluştur
-      const handleGenerateCertificatesForAll = async () => {
-        const certsToCreate = allParticipants
-          .filter(p => !certificates.some(c => c.participant_id === p.id))
-          .map(p => ({
-            training_id: trainingId,
-            participant_id: p.id,
-            certificate_number: `AYD-CERT-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 9000) + 1000).padStart(4, '0')}`,
-            issue_date: new Date().toISOString(),
-          }));
-    
-        if (certsToCreate.length === 0) {
-          toast({ title: 'Bilgi', description: 'Oluşturulacak yeni sertifika bulunmuyor.' });
-          return;
-        }
-    
-        const { error } = await supabase.from('training_certificates').insert(certsToCreate);
-    
-        if (error) {
-          toast({ title: 'Hata', description: error.message || 'Sertifikalar oluşturulamadı.', variant: 'destructive' });
-        } else {
-          toast({ title: 'Başarılı', description: `${certsToCreate.length} adet yeni sertifika kaydı oluşturuldu (Tüm katılımcılar için).` });
           fetchData();
         }
       };
@@ -172,7 +146,7 @@ import React, { useState, useEffect, useCallback } from 'react';
     
       // Tüm katılımcılar için sertifika listesi oluştur
       const participantsWithCerts = allParticipants.map(p => {
-        const sp = successfulParticipants.find(r => r.participant_id === p.id || r.participant?.id === p.id);
+        const sp = successfulParticipants.find(r => r.participant_id === p.id);
         return {
           id: p.id,
           participationStatus: p.participation_status,
@@ -190,16 +164,13 @@ import React, { useState, useEffect, useCallback } from 'react';
             <div className="flex justify-between items-center">
               <div>
                 <CardTitle>Sertifika Yönetimi</CardTitle>
-                <CardDescription>Sınavda başarılı olanlar veya tüm kayıtlı katılımcılar için sertifika (Katılmadı işaretlenenler listede yer almaz).</CardDescription>
+                <CardDescription>{canceled ? 'İptal edilen eğitim için sertifika oluşturulamaz.' : examRequired ? 'Katıldı işaretlenen ve sınavı geçen personel için sertifika oluşturulur.' : 'Sınavsız eğitimde katılım yeterlidir. Bekleyenler için önce yoklama girin.'}</CardDescription>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button onClick={handleGenerateCertificates} disabled={successfulParticipants.length === 0}>
-                  <RefreshCw className="mr-2 h-4 w-4" /> Başarılılar İçin Oluştur
+                <Button onClick={handleGenerateCertificates} disabled={issuing || !eligible.length}>
+                  <RefreshCw className="mr-2 h-4 w-4" /> Sertifika oluştur ({eligible.length})
                 </Button>
-                <Button onClick={handleGenerateCertificatesForAll} disabled={allParticipants.length === 0} variant="secondary">
-                  <RefreshCw className="mr-2 h-4 w-4" /> Tüm Katılımcılar İçin Oluştur
-                </Button>
-                <Button 
+                <Button
                   onClick={handlePrintAllCertificates} 
                   disabled={!hasCertificates}
                   variant="outline"
@@ -232,13 +203,13 @@ import React, { useState, useEffect, useCallback } from 'react';
                     {participantsWithCerts.map(p => (
                       <tr key={p.id}>
                         <td className="px-4 py-2 whitespace-nowrap text-sm font-medium">
-                          {p.participant.employee.first_name} {p.participant.employee.last_name}
+                          {p.participant.employee?.first_name} {p.participant.employee?.last_name}
                         </td>
                         <td className="px-4 py-2 whitespace-nowrap text-sm text-gray-600">
                           {p.participationStatus || '—'}
                         </td>
                         <td className="px-4 py-2 whitespace-nowrap text-sm">
-                          {p.isSuccessful ? (
+                          {!examRequired ? 'Sınavsız' : p.isSuccessful ? (
                             <span className="text-green-600 font-semibold">Başarılı</span>
                           ) : (
                             <span className="text-gray-500">—</span>

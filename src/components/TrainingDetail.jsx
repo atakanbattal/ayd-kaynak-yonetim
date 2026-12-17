@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-    import { useParams, Link } from 'react-router-dom';
+    import { useParams, Link, useSearchParams } from 'react-router-dom';
     import { motion } from 'framer-motion';
     import { supabase } from '@/lib/customSupabaseClient';
     import { useToast } from '@/components/ui/use-toast';
@@ -14,6 +14,8 @@ import React, { useState, useEffect, useCallback } from 'react';
     import ExamResults from '@/components/ExamResults';
     import CertificateSystem from '@/components/CertificateSystem';
 
+    import { hasExam, trainingDate } from '@/lib/trainingStats';
+
     const LoadingSpinner = () => (
       <div className="flex justify-center items-center h-64">
         <Loader2 className="h-12 w-12 animate-spin text-indigo-600" />
@@ -24,7 +26,9 @@ import React, { useState, useEffect, useCallback } from 'react';
       const { trainingId } = useParams();
       const [training, setTraining] = useState(null);
       const [loading, setLoading] = useState(true);
-      const [activeTab, setActiveTab] = useState('participants');
+      const [params] = useSearchParams();
+      const [activeTab, setActiveTab] = useState(params.get('tab') === 'documents' ? 'documents' : 'participants');
+      const [grade, setGrade] = useState('');
       const { toast } = useToast();
 
       const fetchTrainingData = useCallback(async () => {
@@ -40,6 +44,7 @@ import React, { useState, useEffect, useCallback } from 'react';
           console.error(error);
         } else {
           setTraining(data);
+          setGrade(data.passing_grade ?? '');
         }
         setLoading(false);
       }, [trainingId, toast]);
@@ -49,18 +54,23 @@ import React, { useState, useEffect, useCallback } from 'react';
       }, [fetchTrainingData]);
 
       const handlePassingGradeChange = (e) => {
-        setTraining(prev => ({ ...prev, passing_grade: e.target.valueAsNumber || 0 }));
+        setGrade(e.target.value);
       };
       
       const handleSavePassingGrade = async () => {
+        if (grade === '' || !Number.isFinite(Number(grade)) || grade < 0 || grade > 100) {
+          toast({ title: 'Geçme notu 0 ile 100 arasında olmalıdır.', variant: 'destructive' });
+          return;
+        }
         const { error } = await supabase
           .from('trainings')
-          .update({ passing_grade: training.passing_grade })
+          .update({ passing_grade: Number(grade), exam_required: true })
           .eq('id', training.id);
       
         if (error) {
           toast({ title: 'Hata', description: 'Geçme notu güncellenemedi.', variant: 'destructive' });
         } else {
+          setTraining(prev => ({ ...prev, passing_grade: Number(grade), exam_required: true }));
           toast({ title: 'Başarılı', description: 'Geçme notu güncellendi.' });
         }
       };
@@ -68,7 +78,7 @@ import React, { useState, useEffect, useCallback } from 'react';
       const tabs = [
         { id: 'participants', label: 'Katılımcılar', icon: Users },
         { id: 'documents', label: 'Dokümanlar', icon: FileText },
-        { id: 'exam', label: 'Sınav & Notlar', icon: HelpCircle },
+        ...(training && hasExam(training) ? [{ id: 'exam', label: 'Sınav & Notlar', icon: HelpCircle }] : []),
         { id: 'certificates', label: 'Sertifikalar', icon: Award },
       ];
 
@@ -95,7 +105,8 @@ import React, { useState, useEffect, useCallback } from 'react';
                 <div>
                   <CardTitle className="text-2xl font-bold text-gray-800">{training.name}</CardTitle>
                   <CardDescription className="mt-1">
-                    {new Date(training.planned_date).toLocaleDateString('tr-TR', { year: 'numeric', month: 'long', day: 'numeric' })} - {training.location}
+                    {new Date(trainingDate(training)).toLocaleDateString('tr-TR', { year: 'numeric', month: 'long', day: 'numeric' })}
+                    {training.location && ' · ' + training.location} · {training.duration_minutes ? training.duration_minutes + ' dk' : 'Süre eksik'} · {hasExam(training) ? 'Sınavlı' : 'Sınavsız'}
                   </CardDescription>
                 </div>
                 <Button asChild variant="outline">
@@ -108,7 +119,7 @@ import React, { useState, useEffect, useCallback } from 'react';
           <Card>
             <CardContent className="p-0">
               <div className="border-b border-gray-200">
-                <nav className="-mb-px flex space-x-6 px-6" aria-label="Tabs">
+                <nav className="-mb-px flex flex-wrap gap-x-6 px-6" aria-label="Tabs">
                   {tabs.map(tab => (
                     <button
                       key={tab.id}
@@ -128,7 +139,7 @@ import React, { useState, useEffect, useCallback } from 'react';
               <div className="p-6">
                 {activeTab === 'participants' && <ParticipantManager trainingId={trainingId} />}
                 {activeTab === 'documents' && <DocumentManager trainingId={trainingId} />}
-                {activeTab === 'exam' && (
+                {activeTab === 'exam' && hasExam(training) && (
                   <div className="space-y-8">
                     <Card>
                       <CardContent className="pt-6">
@@ -138,7 +149,7 @@ import React, { useState, useEffect, useCallback } from 'react';
                             <Input
                               id="passing_grade"
                               type="number"
-                              value={training.passing_grade || ''}
+                              value={grade}
                               onChange={handlePassingGradeChange}
                               className="mt-1"
                               min="0"
@@ -153,7 +164,7 @@ import React, { useState, useEffect, useCallback } from 'react';
                     <ExamResults trainingId={trainingId} passingGrade={training.passing_grade} />
                   </div>
                 )}
-                {activeTab === 'certificates' && <CertificateSystem trainingId={trainingId} trainingName={training.name} trainer={training.trainer} />}
+                {activeTab === 'certificates' && <CertificateSystem trainingId={trainingId} trainingName={training.name} trainer={training.trainer} canceled={training.status === 'İptal Edildi'} examRequired={hasExam(training)} passingGrade={training.passing_grade} />}
               </div>
             </CardContent>
           </Card>

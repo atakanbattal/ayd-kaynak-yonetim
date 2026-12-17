@@ -45,6 +45,8 @@ import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { useToast } from '@/components/ui/use-toast';
 import { formatCurrency, openPrintWindow, cn } from '@/lib/utils';
 import { supabase } from '@/lib/customSupabaseClient';
+import { readAllRows } from '@/lib/readAllRows';
+import { evaluatedExams } from '@/lib/trainingStats';
 import { fetchAllImprovements } from '@/lib/fetchAllImprovements';
 import { format, startOfMonth, endOfMonth, subMonths, startOfYear, subYears, startOfDay, endOfDay } from 'date-fns';
 import { tr } from 'date-fns/locale';
@@ -141,8 +143,8 @@ const Dashboard = ({ user }) => {
           supabase.from('daily_production_summary').select('*').gte('production_date', weekAgoStr).lte('production_date', todayStr).order('production_date'),
           supabase.from('daily_production_summary').select('*').gte('production_date', sixMonthsAgoStr).lte('production_date', todayStr),
           supabase.from('wps').select('id', { count: 'exact' }),
-          supabase.from('trainings').select('*, status'),
-          supabase.from('training_participants').select('*'),
+          readAllRows(options => supabase.from('trainings').select('*, status', options)).then(data => ({ data })),
+          readAllRows(options => supabase.from('training_participants').select('*', options)).then(data => ({ data })),
           supabase.from('tasks').select('*'),
           supabase.from('lines').select('id, name, costs').eq('deleted', false),
           supabase.from('manual_production_records').select('*, line:lines(name, costs), operator_id').gte('record_date', monthStartStr).lte('record_date', monthEndStr),
@@ -174,7 +176,7 @@ const Dashboard = ({ user }) => {
         const projectImprovements = projectImprovementsRes.data || [];
         const fixtureImprovements = fixtureImprovementsRes.data || [];
         const trainings = trainingsRes.data || [];
-        const participants = participantsRes.data || [];
+        const participants = (participantsRes.data || []).filter(p => trainings.some(t => t.id === p.training_id && t.status !== 'İptal Edildi'));
         const tasks = tasksRes.data || [];
         const lines = linesRes.data || [];
         const weeklyProd = weeklyProductionRes.data || [];
@@ -442,9 +444,9 @@ const Dashboard = ({ user }) => {
         supabase.from('fixture_improvements').select('*'),
         supabase.from('production_records').select('*, robot:robots(name), employee:employees(first_name, last_name), wps:wps(wps_code), line:lines(name)').gte('record_date', dateFrom).lte('record_date', dateTo),
         supabase.from('wps').select('*, welding_process, welding_position, joint_type, material_1').order('created_at', { ascending: false }),
-        supabase.from('trainings').select('*, trainer:employees(first_name, last_name), status'),
-        supabase.from('training_participants').select('*, employee:employees(first_name, last_name, registration_number, department), participation_status, score'),
-        supabase.from('training_certificates').select('*, participant:training_participants(employee:employees(first_name, last_name))'),
+        readAllRows(options => supabase.from('trainings').select('*, trainer:employees(first_name, last_name), status', options)).then(data => ({ data })),
+        readAllRows(options => supabase.from('training_participants').select('*, employee:employees(first_name, last_name, registration_number, department)', options)).then(data => ({ data })),
+        readAllRows(options => supabase.from('training_certificates').select('*, participant:training_participants(employee:employees(first_name, last_name))', options)).then(data => ({ data })),
         supabase.from('tasks').select('*, assignee:employees(first_name, last_name), priority, status, due_date'),
         supabase.from('audit_log').select('*, action, user_email, details, module').gte('created_at', dateFrom).lte('created_at', dateTo).order('created_at', { ascending: false }),
         supabase.from('daily_production_summary').select('*, line:lines(name)').gte('production_date', dateFrom).lte('production_date', dateTo),
@@ -454,7 +456,7 @@ const Dashboard = ({ user }) => {
         supabase.from('manual_records').select('*, employee:employees(first_name, last_name), line:lines(name), shift').gte('record_date', dateFrom).lte('record_date', dateTo),
         supabase.from('repair_records').select('*, employee:employees(first_name, last_name), line:lines(name), shift').gte('record_date', dateFrom).lte('record_date', dateTo),
         supabase.from('monthly_production_totals').select('*'),
-        supabase.from('exam_results').select('*, participant:training_participants(employee:employees(first_name, last_name))'),
+        readAllRows(options => supabase.from('training_exam_results').select('id,training_id,percentage,status,score', options)).then(data => ({ data })),
         supabase.from('cost_items').select('*'),
         supabase.from('fixtures').select('*, line:lines(name), is_revised').eq('deleted', false)
       ]);
@@ -466,7 +468,7 @@ const Dashboard = ({ user }) => {
       const productionRecords = productionRes.data || [];
       const wpsList = wpsRes.data || [];
       const trainings = trainingsRes.data || [];
-      const participants = participantsRes.data || [];
+      const participants = (participantsRes.data || []).filter(p => trainings.some(t => t.id === p.training_id && t.status !== 'İptal Edildi'));
       const certificates = certificatesRes.data || [];
       const tasks = tasksRes.data || [];
       const auditLogs = auditLogsRes.data || [];
@@ -477,7 +479,7 @@ const Dashboard = ({ user }) => {
       const manualRecords = manualRecordsRes.data || [];
       const repairRecords = repairRecordsRes.data || [];
       const monthlyTotals = monthlyTotalsRes.data || [];
-      const examResults = examResultsRes.data || [];
+      const examResults = evaluatedExams(trainings, examResultsRes.data);
       const costItems = costItemsRes.data || [];
       const fixtures = fixturesRes.data || [];
 
@@ -683,10 +685,10 @@ const Dashboard = ({ user }) => {
       }, {});
 
       // Sınav sonuçları analizi
-      const passedExams = examResults.filter(e => e.passed).length;
+      const passedExams = examResults.filter(e => e.status === 'Başarılı').length;
       const examSuccessRate = examResults.length > 0 ? (passedExams / examResults.length) * 100 : 0;
       const avgExamScore = examResults.length > 0
-        ? examResults.reduce((acc, e) => acc + (Number(e.score) || 0), 0) / examResults.length
+        ? examResults.reduce((acc, e) => acc + (Number(e.percentage ?? e.score) || 0), 0) / examResults.length
         : 0;
 
       // 9. GÖREV DETAYLI ANALİZ
@@ -817,8 +819,8 @@ const Dashboard = ({ user }) => {
           { title: 'Toplam Katılımcı', value: participants.length + ' kişi' },
           { title: 'Katılım Oranı', value: `%${participationRate.toFixed(1)}` },
           { title: 'Verilen Sertifika', value: certificates.length + ' adet' },
-          { title: 'Sınav Başarı Oranı', value: `%${examSuccessRate.toFixed(1)}` },
-          { title: 'Ortalama Sınav Puanı', value: avgExamScore.toFixed(1) },
+          { title: 'Sınav Başarı Oranı', value: examResults.length ? `%${examSuccessRate.toFixed(1)}` : 'Sınav sonucu yok' },
+          { title: 'Ortalama Sınav Puanı', value: examResults.length ? avgExamScore.toFixed(1) : 'Sınav sonucu yok' },
 
           // GÖREV ÖZETİ
           { title: 'Toplam Görev', value: tasks.length + ' adet' },

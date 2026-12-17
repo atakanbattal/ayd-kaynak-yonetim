@@ -18,9 +18,7 @@ const DocumentManager = ({ trainingId }) => {
   const { user } = useAuth();
 
   const onDrop = useCallback(acceptedFiles => {
-    setFiles(prev => [...prev, ...acceptedFiles.map(file => Object.assign(file, {
-      preview: URL.createObjectURL(file)
-    }))]);
+    setFiles(prev => [...prev, ...acceptedFiles]);
   }, []);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -36,6 +34,7 @@ const DocumentManager = ({ trainingId }) => {
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/png': ['.png'],
     },
+    onDropRejected: () => toast({ title: 'Desteklenmeyen biçim veya 10 MB üzerinde dosya.', variant: 'destructive' }),
     maxSize: 10 * 1024 * 1024, // 10MB
   });
 
@@ -62,11 +61,13 @@ const DocumentManager = ({ trainingId }) => {
     if (files.length === 0 || !user) return;
     setUploading(true);
 
+    const failed = [];
     for (const file of files) {
-      const filePath = `${user.id}/${trainingId}/${Date.now()}-${file.name}`;
+      const filePath = `${user.id}/${trainingId}/${crypto.randomUUID()}.${file.name.split('.').pop().replace(/[^a-z0-9]/gi, '')}`;
       const { error: uploadError } = await supabase.storage.from('attachments').upload(filePath, file);
 
       if (uploadError) {
+        failed.push(file);
         toast({ title: 'Yükleme Hatası', description: `${file.name} yüklenemedi. ${uploadError.message}`, variant: 'destructive' });
         continue;
       }
@@ -82,17 +83,20 @@ const DocumentManager = ({ trainingId }) => {
       });
 
       if (dbError) {
+        failed.push(file);
+        await supabase.storage.from('attachments').remove([filePath]);
         toast({ title: 'Veritabanı Hatası', description: 'Dosya bilgisi kaydedilemedi.', variant: 'destructive' });
       }
     }
 
     setUploading(false);
-    setFiles([]);
+    setFiles(failed);
     fetchDocuments();
-    toast({ title: 'Başarılı', description: 'Tüm dosyalar yüklendi.' });
+    if (!failed.length) toast({ title: 'Başarılı', description: 'Tüm dosyalar yüklendi.' });
   };
 
   const handleDelete = async (doc) => {
+    if (!window.confirm(doc.file_name + ' silinsin mi?')) return;
     const { error: storageError } = await supabase.storage.from('attachments').remove([doc.file_path]);
     if (storageError) {
       toast({ title: 'Hata', description: 'Dosya silinemedi.', variant: 'destructive' });
