@@ -56,8 +56,8 @@ export function linePerformance(details, selected, includeSingle) {
   })).sort((a, b) => (b.leadership ?? -1) - (a.leadership ?? -1) || b.shared - a.shared ||
     a.name.localeCompare(b.name, 'tr', { numeric: true }));
   const kpiCards = [
-    { title: 'Hat', value: number(lines.length) },
-    { title: 'Parça kodu', value: number(codes.size) },
+    { title: 'Hat sayısı', value: number(lines.length) },
+    { title: 'Parça kodu sayısı', value: number(codes.size) },
     { title: 'Ölçüm', value: number(count) },
     { title: 'Hedefte / IFS ölçümü', value: number(onTarget) + ' / ' + number(comparable) },
     { title: 'IFS başarısı', value: comparable ? '%' + number(ratio(onTarget, comparable)) : 'Hedef yok' },

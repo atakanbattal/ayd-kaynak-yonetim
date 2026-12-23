@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { format, startOfMonth, endOfMonth } from 'date-fns';
+import { format } from 'date-fns';
 import { Download, Printer } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { Button } from '@/components/ui/button';
@@ -9,18 +9,36 @@ import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { useToast } from '@/components/ui/use-toast';
 import { openPrintWindow } from '@/lib/utils';
 import { productionReports } from '@/lib/productionReports';
+import { productionPeriod, productionYears } from '@/lib/productionPeriod';
 import { linePerformance, lineReport, rankNote } from '@/lib/lineReport';
 import { downloadReport } from '@/lib/reportWorkbook';
 import LinePerformance from '@/components/LinePerformance';
 
+const months = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+
 export default function ProductionReports({ records }) {
-  const [period, setPeriod] = useState(() => ({ from: startOfMonth(new Date()), to: endOfMonth(new Date()) }));
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const [calendar, setCalendar] = useState({ mode: 'month', year: currentYear, month: today.getMonth() });
+  const years = useMemo(() => productionYears(records, currentYear), [records, currentYear]);
+  const period = useMemo(() => productionPeriod(calendar), [calendar]);
   const [search, setSearch] = useState('');
   const [index, setIndex] = useState(0);
   const [selectedLine, setSelectedLine] = useState('');
   const [includeSingle, setIncludeSingle] = useState(false);
   const [limit, setLimit] = useState(100);
   const { toast } = useToast();
+  const changePeriod = patch => {
+    setCalendar(previous => ({ ...previous, ...patch }));
+    setLimit(100);
+  };
+  const selectRange = range => {
+    const start = range?.from || today;
+    changePeriod({
+      mode: 'custom', year: start.getFullYear(), month: start.getMonth(),
+      range: range?.from ? { from: start, to: range.to || start } : {},
+    });
+  };
   const from = period.from ? format(period.from, 'yyyy-MM-dd') : '1900-01-01';
   const to = period.to ? format(period.to, 'yyyy-MM-dd') : '9999-12-31';
   const reports = useMemo(() => productionReports(records, from, to, search), [records, from, to, search]);
@@ -50,10 +68,33 @@ export default function ProductionReports({ records }) {
   }, toast);
 
   return <Card><CardContent className="pt-6 space-y-5">
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <div className="inline-flex rounded-lg border bg-slate-50 p-1" role="group" aria-label="Rapor dönemi">
+        {['month', 'year'].map(mode => (
+          <Button key={mode} size="sm" className="h-8" aria-pressed={calendar.mode === mode}
+            variant={calendar.mode === mode ? 'default' : 'ghost'} onClick={() => changePeriod({ mode })}>
+            {mode === 'month' ? 'Aylık' : 'Yıllık'}
+          </Button>
+        ))}
+      </div>
+      {calendar.mode !== 'custom' && (
+        <select aria-label="Rapor yılı" className="h-10 rounded-md border bg-white px-3"
+          value={calendar.year} onChange={e => changePeriod({ year: Number(e.target.value) })}>
+          {!years.includes(calendar.year) && <option value={calendar.year}>{calendar.year}</option>}
+          {years.map(year => <option key={year} value={year}>{year}</option>)}
+        </select>
+      )}
+      {calendar.mode === 'month' && (
+        <select aria-label="Rapor ayı" className="h-10 rounded-md border bg-white px-3"
+          value={calendar.month} onChange={e => changePeriod({ month: Number(e.target.value) })}>
+          {months.map((month, i) => <option key={month} value={i}>{month}</option>)}
+        </select>
+      )}
+      <DateRangePicker placeholder="Tüm tarihler" value={period} onChange={selectRange} />
+      <Button variant="outline" onClick={() => { setSearch(''); selectRange(); setSelectedLine(''); setIncludeSingle(false); }}>Tüm geçmiş</Button>
+    </div>
     <div className="flex flex-wrap gap-3">
-      <DateRangePicker placeholder="Tüm tarihler" value={period} onChange={p => { setPeriod(p?.from ? { from: p.from, to: p.to || p.from } : {}); setLimit(100); }} />
       <Input className="sm:w-60" placeholder="Parça kodu ara" aria-label="Parça kodu ara" value={search} onChange={e => { setSearch(e.target.value); setLimit(100); }} />
-      <Button variant="outline" onClick={() => { setSearch(''); setPeriod({}); setSelectedLine(''); setIncludeSingle(false); setLimit(100); }}>Tüm geçmiş</Button>
       {!performance && <Button className="sm:ml-auto" variant="outline" disabled={!current.rows.length} onClick={print}><Printer className="mr-2 h-4 w-4"/>Raporu yazdır</Button>}
       <Button className={performance ? 'sm:ml-auto' : ''} disabled={!reports.some(r => r.rows.length)} onClick={exportWorkbook}><Download className="mr-2 h-4 w-4"/>Tüm raporlar · Excel</Button>
     </div>
