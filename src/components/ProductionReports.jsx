@@ -9,17 +9,31 @@ import { DateRangePicker } from '@/components/ui/date-range-picker';
 import { useToast } from '@/components/ui/use-toast';
 import { openPrintWindow } from '@/lib/utils';
 import { productionReports } from '@/lib/productionReports';
+import { linePerformance, lineReport, rankNote } from '@/lib/lineReport';
+import { downloadReport } from '@/lib/reportWorkbook';
+import LinePerformance from '@/components/LinePerformance';
 
 export default function ProductionReports({ records }) {
   const [period, setPeriod] = useState(() => ({ from: startOfMonth(new Date()), to: endOfMonth(new Date()) }));
   const [search, setSearch] = useState('');
   const [index, setIndex] = useState(0);
+  const [selectedLine, setSelectedLine] = useState('');
+  const [includeSingle, setIncludeSingle] = useState(false);
   const [limit, setLimit] = useState(100);
   const { toast } = useToast();
   const from = period.from ? format(period.from, 'yyyy-MM-dd') : '1900-01-01';
   const to = period.to ? format(period.to, 'yyyy-MM-dd') : '9999-12-31';
   const reports = useMemo(() => productionReports(records, from, to, search), [records, from, to, search]);
-  const current = reports[index];
+  const { lineDetails } = reports[index];
+  const lineNames = useMemo(() => [...new Set(lineDetails?.map(d => d.name))]
+    .sort((a, b) => a.localeCompare(b, 'tr', { numeric: true })), [lineDetails]);
+  const performance = useMemo(() => lineDetails && linePerformance(lineDetails, selectedLine, includeSingle),
+    [lineDetails, selectedLine, includeSingle]);
+  const current = performance?.ranking ?? reports[index];
+  const filters = {
+    Dönem: period.from ? format(period.from, 'dd.MM.yyyy') + ' – ' + format(period.to || period.from, 'dd.MM.yyyy') : 'Tümü',
+    'Parça kodu': search.trim() || 'Tümü',
+  };
   const exportWorkbook = () => {
     const book = XLSX.utils.book_new();
     for (const section of reports) {
@@ -29,10 +43,9 @@ export default function ProductionReports({ records }) {
     }
     XLSX.writeFile(book, 'uretim_raporlari_' + from + '_' + to + '.xlsx');
   };
-  const print = () => openPrintWindow({
+  const print = () => openPrintWindow(performance ? lineReport(performance, filters) : {
     title: current.title, landscape: true, reportId: 'UR-' + Date.now(),
-    filters: { Dönem: period.from ? format(period.from, 'dd.MM.yyyy') + ' – ' + format(period.to || period.from, 'dd.MM.yyyy') : 'Tümü',
-      'Parça kodu': search.trim() || 'Tümü', Hesaplama: current.note },
+    filters: { ...filters, Hesaplama: current.note },
     sections: [{ title: current.title, headers: current.headers, rows: current.rows }],
   }, toast);
 
@@ -40,9 +53,9 @@ export default function ProductionReports({ records }) {
     <div className="flex flex-wrap gap-3">
       <DateRangePicker placeholder="Tüm tarihler" value={period} onChange={p => { setPeriod(p?.from ? { from: p.from, to: p.to || p.from } : {}); setLimit(100); }} />
       <Input className="sm:w-60" placeholder="Parça kodu ara" aria-label="Parça kodu ara" value={search} onChange={e => { setSearch(e.target.value); setLimit(100); }} />
-      <Button variant="outline" onClick={() => { setSearch(''); setPeriod({}); setLimit(100); }}>Tüm geçmiş</Button>
-      <Button className="sm:ml-auto" variant="outline" disabled={!current.rows.length} onClick={print}><Printer className="mr-2 h-4 w-4"/>Raporu yazdır</Button>
-      <Button disabled={!reports.some(r => r.rows.length)} onClick={exportWorkbook}><Download className="mr-2 h-4 w-4"/>Tüm raporlar · Excel</Button>
+      <Button variant="outline" onClick={() => { setSearch(''); setPeriod({}); setSelectedLine(''); setIncludeSingle(false); setLimit(100); }}>Tüm geçmiş</Button>
+      {!performance && <Button className="sm:ml-auto" variant="outline" disabled={!current.rows.length} onClick={print}><Printer className="mr-2 h-4 w-4"/>Raporu yazdır</Button>}
+      <Button className={performance ? 'sm:ml-auto' : ''} disabled={!reports.some(r => r.rows.length)} onClick={exportWorkbook}><Download className="mr-2 h-4 w-4"/>Tüm raporlar · Excel</Button>
     </div>
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       {[[1, 'İstasyonlarda kod değişimi', reports[1].rows.length], [2, 'Aynı istasyona dönüş', reports[2].rows.length],
@@ -56,8 +69,34 @@ export default function ProductionReports({ records }) {
     <div className="flex flex-wrap gap-2 border-b pb-3">
       {reports.map((r, i) => <Button key={r.title} size="sm" aria-pressed={index === i} variant={index === i ? 'default' : 'ghost'} onClick={() => { setIndex(i); setLimit(100); }}>{r.title}</Button>)}
     </div>
+    {performance && <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-3 items-center text-sm">
+          <select aria-label="Hat seçimi" className="h-10 max-w-full rounded-md border bg-white px-3"
+            value={selectedLine} onChange={e => { setSelectedLine(e.target.value); setLimit(100); }}>
+            <option value="">Tüm hatlar</option>
+            {selectedLine && !lineNames.includes(selectedLine) && <option value={selectedLine}>{selectedLine}</option>}
+            {lineNames.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" className="h-4 w-4 accent-indigo-600" checked={includeSingle}
+              onChange={e => { setIncludeSingle(e.target.checked); setLimit(100); }} />
+            Tek hatta ölçülen kodları dahil et
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={!current.rows.length} onClick={() => downloadReport(lineReport(performance, filters))}>
+            <Download className="mr-2 h-4 w-4" />Hat raporu · Excel
+          </Button>
+          <Button disabled={!current.rows.length} onClick={print}>
+            <Printer className="mr-2 h-4 w-4" />Hat raporu al
+          </Button>
+        </div>
+      </div>
+      {performance.lines.length > 0 && <LinePerformance performance={performance} />}
+    </>}
     <div><h2 className="font-semibold text-lg">{current.title} <span className="text-sm text-slate-500 font-normal">· {current.rows.length} satır</span></h2>
-      <p className="mt-1 text-sm text-slate-600">{current.note || 'Her satır bir robot istasyonundaki kod değişimini gösterir.'}</p>
+      <p className="mt-1 text-sm text-slate-600">{performance ? rankNote : current.note || 'Her satır bir robot istasyonundaki kod değişimini gösterir.'}</p>
     </div>
     <div className="overflow-auto max-h-[58vh] rounded-lg border">
       <table className="w-full text-sm text-left whitespace-nowrap tabular-nums">
@@ -67,7 +106,9 @@ export default function ProductionReports({ records }) {
             {row.map((cell, j) => <td key={j} className="px-4 py-3 first:font-semibold">{typeof cell === 'number' ? cell.toLocaleString('tr-TR') : cell}</td>)}
           </tr>)}</tbody>
       </table>
-      {!current.rows.length && <p className="py-10 text-center text-sm text-slate-500">Bu dönem ve kod için uygun kayıt yok. Daha geniş bir aralık seçebilirsiniz.</p>}
+      {!current.rows.length && <p className="py-10 text-center text-sm text-slate-500">{performance && !includeSingle && lineNames.some(name => !selectedLine || name === selectedLine)
+        ? 'Bu seçimde ortak kod yok. Tek hatta ölçülen kodları dahil ederek rapor alabilirsiniz.'
+        : 'Bu seçim için uygun kayıt yok. Filtreleri değiştirebilirsiniz.'}</p>}
     </div>
     {limit < current.rows.length && <Button variant="outline" onClick={() => setLimit(limit + 100)}>Daha fazla göster</Button>}
   </CardContent></Card>;

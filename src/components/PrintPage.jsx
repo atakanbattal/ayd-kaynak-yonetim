@@ -99,6 +99,8 @@ const AydLogo = ({ height = 50 }) => {
         // PNG bulunamazsa JPG dene
         if (e.target.src.endsWith('.png')) {
           e.target.src = '/logo.jpg';
+        } else {
+          e.target.style.display = 'none';
         }
       }}
     />
@@ -577,7 +579,7 @@ const GeneralReportLayout = ({ reportData }) => {
       return (
         <div style={{ width: '100%', height }}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} margin={{ top: 10, right: 10, left: 4, bottom: 10 }}>
+            <BarChart data={data} margin={{ top: config.showValues ? 20 : 10, right: 10, left: 4, bottom: 10 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
               <XAxis
                 dataKey={xAxisKey}
@@ -590,6 +592,7 @@ const GeneralReportLayout = ({ reportData }) => {
                 height={xAxisHeight}
               />
               <YAxis
+                domain={config.yAxisDomain}
                 tick={{ fontSize: 9, fill: '#4b5563' }}
                 axisLine={false}
                 tickLine={false}
@@ -598,7 +601,12 @@ const GeneralReportLayout = ({ reportData }) => {
               />
               <Tooltip contentStyle={{ fontSize: '10px', borderRadius: '4px' }} formatter={tooltipFormatter} />
               <Legend wrapperStyle={{ fontSize: '9px' }} />
-              {bars.length > 0 ? bars.map((bar, idx) => <Bar isAnimationActive={false} key={idx} dataKey={bar.key} name={bar.name} fill={bar.color || colors[idx % colors.length]} />) : <Bar isAnimationActive={false} dataKey={dataKey} fill={colors[0]} />}
+              {bars.length > 0 ? bars.map((bar, idx) => (
+                <Bar isAnimationActive={false} key={idx} dataKey={bar.key} name={bar.name}
+                  fill={bar.color || colors[idx % colors.length]} maxBarSize={config.maxBarSize}
+                  label={config.showValues && { position: 'top', fontSize: 10, fill: '#334155',
+                    formatter: value => value == null ? '' : formatChartValue(value, bar.format || yAxisFormat) }} />
+              )) : <Bar isAnimationActive={false} dataKey={dataKey} fill={colors[0]} />}
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -699,14 +707,16 @@ const GeneralReportLayout = ({ reportData }) => {
           index += 1;
         }
 
-        for (let i = 0; i < chartBatch.length; i += 1) {
-          const row = chartBatch.slice(i, i + 1);
+        for (let i = 0; i < chartBatch.length;) {
+          const pair = chartBatch[i].section.config?.halfWidth && chartBatch[i + 1]?.section.config?.halfWidth;
+          const row = chartBatch.slice(i, i + (pair ? 2 : 1));
+          i += row.length;
           blocks.push(
             <div
               key={`chart-row-${row[0].sectionIndex}`}
               style={{
                 display: 'grid',
-                gridTemplateColumns: '1fr',
+                gridTemplateColumns: pair ? 'repeat(2, minmax(0, 1fr))' : '1fr',
                 gap: '20px',
                 breakInside: 'avoid-page',
                 pageBreakInside: 'avoid',
@@ -728,7 +738,7 @@ const GeneralReportLayout = ({ reportData }) => {
       const sectionOptions = section.options || section.tableData?.options || {};
 
       blocks.push(
-        <div key={index} style={{ border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'visible', breakInside: 'auto', pageBreakInside: 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
+        <div key={index} style={{ border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'visible', breakInside: sectionOptions.keepTogether ? 'avoid' : 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
           <div style={{ borderLeft: `4px solid ${accentColor}`, padding: '8px 14px', background: isTopSection ? '#eff6ff' : '#f8fafc', borderBottom: `1px solid #e2e8f0` }}>
             <h3 style={{ fontSize: '9pt', fontWeight: '700', color: accentColor, margin: '0', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{section.title}</h3>
           </div>
@@ -737,7 +747,7 @@ const GeneralReportLayout = ({ reportData }) => {
           ) : section.type === 'list' && section.items ? (
             <div style={{ padding: '10px 12px' }}>
               {section.items.map((item, itemIdx) => (
-                <div key={itemIdx} style={{ marginBottom: '8px' }}>
+                <div key={itemIdx} style={{ marginBottom: '8px', breakInside: 'avoid' }}>
                   <p style={{ fontWeight: '600', fontSize: '9pt', color: '#1f2937', margin: '0 0 4px 0' }}>{item.header}</p>
                   {item.details && (
                     <ul style={{ margin: '0', paddingLeft: '16px' }}>

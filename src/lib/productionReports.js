@@ -1,3 +1,5 @@
+import { lineRankingTable, rankLines } from './lineReport.js';
+
 const codeOf = value => String(value ?? '').trim().toUpperCase();
 const dateLabel = day => day.split('-').reverse().join('.');
 const daysBetween = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000;
@@ -12,7 +14,7 @@ function addMeasurement(map, key, row) {
   stats.count++;
   stats.seconds += measured;
   const target = Number(row.ifs_duration);
-  if (target > 0) {
+  if (Number.isFinite(target) && target > 0) {
     stats.comparable++;
     if (measured <= target) stats.onTarget++;
   }
@@ -33,7 +35,7 @@ export function productionReports(records, from, to, search = '') {
   const intervals = [];
   const returns = [];
   const robots = [];
-  const lines = [];
+  const lineDetails = [];
   const term = codeOf(search);
   const byStationDay = new Map();
   const conflicts = [];
@@ -69,7 +71,8 @@ export function productionReports(records, from, to, search = '') {
       if (!codes.has(code)) codes.set(code, { robots: new Map(), lines: new Map() });
       const group = codes.get(code);
       addMeasurement(group.robots, robot, row);
-      if (row.line_name && row.line_name !== 'N/A') addMeasurement(group.lines, row.line_name, row);
+      const line = row.line_name?.trim();
+      if (line && line !== 'N/A') addMeasurement(group.lines, line, row);
     }
     if (!robot || !row.station) continue;
     const key = JSON.stringify([robot, row.station]);
@@ -109,15 +112,7 @@ export function productionReports(records, from, to, search = '') {
         robots.push([code, robot, base.count, round(average(base)), name, other.count, round(average(other)), round(average(other) - average(base))]);
       }
     }
-    if (group.lines.size < 2) continue;
-    const ranked = [...group.lines].sort(([, a], [, b]) => average(a) - average(b));
-    const best = average(ranked[0][1]);
-    let rank = 1;
-    ranked.forEach(([name, stats], i) => {
-      if (i && round(average(stats)) !== round(average(ranked[i - 1][1]))) rank = i + 1;
-      lines.push([code, rank, name, stats.count, round(average(stats)), round(average(stats) - best),
-        stats.comparable, stats.comparable ? round(100 * stats.onTarget / stats.comparable) : '—']);
-    });
+    lineDetails.push(...rankLines(code, group.lines));
   }
   for (const [code, starts] of startsByCode) {
     if (!code.includes(term)) continue;
@@ -139,8 +134,7 @@ export function productionReports(records, from, to, search = '') {
       note: 'Aynı istasyonda araya başka kod girince yeni bağlama sayılır. Ara, son görülme ile dönüş arasındaki tam takvim günüdür. Kayıtsız günler de dahildir.' },
     { title: 'RK25 · RK27 · RK29', headers: ['Parça kodu', 'Referans', 'Ölçüm', 'Ort. sn', 'Diğer robot', 'Diğer ölçüm', 'Diğer ort. sn', 'Fark (sn)'], rows: robots,
       note: 'Aynı kodun dönem içindeki pozitif süreleri karşılaştırılır. Negatif fark diğer robotun daha hızlı olduğunu gösterir.' },
-    { title: 'Hat sıralaması', headers: ['Parça kodu', 'Sıra', 'Hat', 'Ölçüm', 'Ort. sn', 'Lidere fark (sn)', 'IFS ölçümü', 'IFS başarısı (%)'], rows: lines,
-      note: 'En az iki hatta ölçülen kodlar ortalama süreye göre sıralanır. Başarı, geçerli IFS hedefini aşmayan ölçümlerin oranıdır.' },
+    { ...lineRankingTable(lineDetails.filter(d => d.rank != null)), title: 'Hat sıralaması', lineDetails },
     { title: 'Çelişkili kodlar', headers: ['Tarih', 'Robot', 'İstasyon', 'Hat', 'Kullanılan kod', 'Diğer kodlar'], rows: conflicts.reverse(),
       note: 'Aynı gün ve istasyonda birden fazla kod kaydedilmiş. Hesaplarda son güncellenen dolu kod kullanılır. Kayıtları kontrol edin.' },
     { title: 'Tesis genelinde bağlama', headers: ['Parça kodu', 'Önceki başlangıç', 'Yeni başlangıç', 'Aralık (gün)', 'Önceki robot / istasyon', 'Yeni robot / istasyon'], rows: intervals,
