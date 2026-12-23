@@ -1,3 +1,4 @@
+import LinePrintChart from '@/components/LinePrintChart';
 import { downloadReport } from '@/lib/reportWorkbook';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -520,7 +521,10 @@ const ExamPrintLayout = ({ examData }) => {
   );
 }
 
+const isLineReport = data => String(data.reportId).startsWith('HAT-');
+
 const GeneralReportLayout = ({ reportData }) => {
+  const lineReport = isLineReport(reportData);
   const today = new Date().toLocaleDateString('tr-TR');
   const now = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
 
@@ -579,7 +583,7 @@ const GeneralReportLayout = ({ reportData }) => {
       return (
         <div style={{ width: '100%', height }}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} margin={{ top: config.showValues ? 20 : 10, right: 10, left: 4, bottom: 10 }}>
+            <BarChart data={data} margin={{ top: 10, right: 10, left: 4, bottom: 10 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e5e7eb" />
               <XAxis
                 dataKey={xAxisKey}
@@ -592,7 +596,6 @@ const GeneralReportLayout = ({ reportData }) => {
                 height={xAxisHeight}
               />
               <YAxis
-                domain={config.yAxisDomain}
                 tick={{ fontSize: 9, fill: '#4b5563' }}
                 axisLine={false}
                 tickLine={false}
@@ -603,9 +606,7 @@ const GeneralReportLayout = ({ reportData }) => {
               <Legend wrapperStyle={{ fontSize: '9px' }} />
               {bars.length > 0 ? bars.map((bar, idx) => (
                 <Bar isAnimationActive={false} key={idx} dataKey={bar.key} name={bar.name}
-                  fill={bar.color || colors[idx % colors.length]} maxBarSize={config.maxBarSize}
-                  label={config.showValues && { position: 'top', fontSize: 10, fill: '#334155',
-                    formatter: value => value == null ? '' : formatChartValue(value, bar.format || yAxisFormat) }} />
+                  fill={bar.color || colors[idx % colors.length]} />
               )) : <Bar isAnimationActive={false} dataKey={dataKey} fill={colors[0]} />}
             </BarChart>
           </ResponsiveContainer>
@@ -701,31 +702,10 @@ const GeneralReportLayout = ({ reportData }) => {
       const section = sections[index];
 
       if (section.type === 'chart') {
-        const chartBatch = [];
-        while (index < sections.length && sections[index].type === 'chart') {
-          chartBatch.push({ section: sections[index], sectionIndex: index });
-          index += 1;
-        }
-
-        for (let i = 0; i < chartBatch.length;) {
-          const pair = chartBatch[i].section.config?.halfWidth && chartBatch[i + 1]?.section.config?.halfWidth;
-          const row = chartBatch.slice(i, i + (pair ? 2 : 1));
-          i += row.length;
-          blocks.push(
-            <div
-              key={`chart-row-${row[0].sectionIndex}`}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: pair ? 'repeat(2, minmax(0, 1fr))' : '1fr',
-                gap: '20px',
-                breakInside: 'avoid-page',
-                pageBreakInside: 'avoid',
-              }}
-            >
-              {row.map(({ section: chartSection, sectionIndex }) => renderChartCard(chartSection, sectionIndex))}
-            </div>
-          );
-        }
+        blocks.push(lineReport
+          ? <LinePrintChart key={index} section={section} />
+          : renderChartCard(section, index));
+        index++;
         continue;
       }
 
@@ -736,14 +716,20 @@ const GeneralReportLayout = ({ reportData }) => {
       const headers = section.headers || (section.tableData && section.tableData.headers);
       const rows = section.rows || (section.tableData && section.tableData.rows);
       const sectionOptions = section.options || section.tableData?.options || {};
+      const ranking = lineReport && headers?.[0] === 'Parça kodu';
+      const keepTogether = sectionOptions.keepTogether || (lineReport && section.type === 'list');
+      const newPage = ranking && index > 0 && rows.length > 6;
 
       blocks.push(
-        <div key={index} style={{ border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'visible', breakInside: sectionOptions.keepTogether ? 'avoid' : 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
+        <div key={index} style={{ border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'visible', breakInside: keepTogether ? 'avoid' : 'auto', pageBreakBefore: newPage ? 'always' : 'auto', boxShadow: '0 1px 3px rgba(0,0,0,0.06)' }}>
           <div style={{ borderLeft: `4px solid ${accentColor}`, padding: '8px 14px', background: isTopSection ? '#eff6ff' : '#f8fafc', borderBottom: `1px solid #e2e8f0` }}>
             <h3 style={{ fontSize: '9pt', fontWeight: '700', color: accentColor, margin: '0', textTransform: 'uppercase', letterSpacing: '0.04em' }}>{section.title}</h3>
           </div>
           {headers && rows && rows.length > 0 ? (
-            <div style={{ padding: '0' }}>{renderTable(headers, rows, { headerBg, ...sectionOptions })}</div>
+            <div style={{ padding: '0' }}>{renderTable(headers, rows, {
+              headerBg, ...sectionOptions,
+              ...(ranking && { columnWidths: ['16%', '7%', '13%', '9%', '10%', '12%', '10%', '10%', '13%'] }),
+            })}</div>
           ) : section.type === 'list' && section.items ? (
             <div style={{ padding: '10px 12px' }}>
               {section.items.map((item, itemIdx) => (
@@ -787,7 +773,7 @@ const GeneralReportLayout = ({ reportData }) => {
           <tr>
             {headers.map((header, i) => (
               <th key={i} style={{
-                padding: compact ? '5px 4px' : '7px 8px',
+                padding: compact ? '5px 4px' : lineReport ? '6px 4px' : '7px 8px',
                 textAlign: rightAlignColumns.includes(i) ? 'right' : 'left',
                 fontWeight: '700',
                 color: '#fff',
@@ -878,12 +864,12 @@ const GeneralReportLayout = ({ reportData }) => {
                   const isWrap = wrapColumns.includes(cellIdx);
                   const isNoTruncate = noTruncateColumns.includes(cellIdx);
                   const isRightAlign = rightAlignColumns.includes(cellIdx);
-                  const allowWrap = isWrap || isNoTruncate || typeof cellValue === 'string';
+                  const allowWrap = lineReport || isWrap || isNoTruncate || typeof cellValue === 'string';
                   const isFirstCol = cellIdx === 0;
                   const isLastCol = cellIdx === row.length - 1;
                   return (
                     <td key={cellIdx} style={{
-                      padding: compact ? '4px 5px' : '5px 8px',
+                      padding: compact || lineReport ? '4px 5px' : '5px 8px',
                       borderBottom: '1px solid #e5e7eb',
                       color: isFirstCol ? COLORS.primary : '#1f2937',
                       fontSize: compact ? '6.5pt' : '7.5pt',
@@ -925,7 +911,7 @@ const GeneralReportLayout = ({ reportData }) => {
   const kpiColors = [COLORS.primary, '#166534', '#c2410c', '#7e22ce', '#0e7490', '#b91c1c', '#4338ca', '#0f766e', '#a16207', '#6b21a8'];
 
   return (
-    <div className="print-container" style={{
+    <div className="print-container" lang={lineReport ? 'tr' : undefined} style={{
       background: '#fff',
       color: '#1f2937',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
@@ -1164,6 +1150,8 @@ const PrintPage = () => {
         }
 
         const data = sanitizeReportData(await fetchSnapshot(snapshotId));
+        // Önceden kaydedilen yatay hat raporlarını da yeni A4 düzeniyle aç.
+        if (isLineReport(data)) data.landscape = false;
         setReportContent(data);
 
         if (data.certificateData || data.landscape) {

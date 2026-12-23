@@ -67,20 +67,18 @@ export function linePerformance(details, selected, includeSingle) {
 
 export function lineReport({ lines, kpiCards, ranking, selected, includeSingle }, filters) {
   const sections = [];
-  const chart = { halfWidth: lines.length <= 6, maxBarSize: 72, xAxisAngle: -25, yAxisWidth: 40, height: 212,
-    showValues: lines.length <= 5 };
   const rates = [];
   if (lines.some(l => l.comparable)) rates.push({ key: 'success', name: 'IFS başarısı (%)', color: '#047857' });
   if (lines.some(l => l.shared)) rates.push({ key: 'leadership', name: 'Birincilik oranı (%)', color: '#4f46e5' });
   if (rates.length) sections.push({
     type: 'chart', chartType: 'bar', title: 'Hat performans oranları (%)',
     data: lines.map(({ name, success, leadership }) => ({ name, success, leadership })),
-    config: { ...chart, yAxisFormat: 'percent', yAxisDomain: [0, 100], bars: rates },
+    config: { yAxisFormat: 'percent', bars: rates },
   });
   sections.push({
     type: 'chart', chartType: 'bar', title: 'IFS hedefine göre ölçümler',
     data: lines.map(({ name, onTarget, over, missing }) => ({ name, onTarget, over, missing })),
-    config: { ...chart, bars: [
+    config: { bars: [
       { key: 'onTarget', name: 'Hedefte', color: '#047857' },
       { key: 'over', name: 'Hedef üstü', color: '#d97706' },
       { key: 'missing', name: 'Hedefsiz', color: '#94a3b8' },
@@ -95,7 +93,7 @@ export function lineReport({ lines, kpiCards, ranking, selected, includeSingle }
     { header: 'Parça koduna göre sıralama', details: [rankNote] },
   ] });
   return {
-    title: 'Hat sıralaması ve performans raporu', landscape: true, reportId: 'HAT-' + Date.now(),
+    title: 'Hat sıralaması ve performans raporu', landscape: false, reportId: 'HAT-' + Date.now(),
     filters: { ...filters, Hat: selected || 'Tüm hatlar', Kapsam: includeSingle ? 'Tüm kodlar' : 'En az iki hatta ölçülen kodlar' },
     kpiCards, sections,
   };
