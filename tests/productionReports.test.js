@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { productionReports } from '../src/lib/productionReports.js';
+import { productionReports, repeatProduction } from '../src/lib/productionReports.js';
 
 const rec = (d, code, extra = {}) => ({
   record_date: '2026-03-' + String(d).padStart(2, '0'), robot_no: 'RK25', station: 1, line_name: 'A',
@@ -46,4 +46,38 @@ test('Tesis raporu aynı gün başlayan istasyonları birleştirir ve başka rob
   const intervals = reports(rows,'2026-03-04')[6].rows;
   assert.equal(intervals.length, 1);
   assert.deepEqual(intervals[0].slice(3), [4,'RK25 / 1, RK25 / 2','RK27 / 1']);
+});
+
+test('Tekrar üretim son üretim gününden hesaplanır, aynı gün tüm robot ve istasyonlar tek dönüş sayılır', () => {
+  const rows = [rec(5,' A ',{robot_no:'RK27'}), rec(1,'a'), rec(2,'A'), rec(2,'A',{station:2}),
+    rec(5,'A',{robot_no:'RK29',station:2}), rec(5,'A',{robot_no:'rk-27'}), rec(6,'A',{robot_no:'RK29',station:2})];
+  const report = reports(rows, '2026-03-05', 'a')[7];
+  assert.deepEqual(report.rows, [['A','02.03.2026','05.03.2026',3,'RK25 / 1, RK25 / 2','RK27 / 1, RK29 / 2']]);
+  assert.deepEqual(report.summary.rows, [['A',1,3,'05.03.2026','RK27 / 1, RK29 / 2']]);
+});
+
+test('Tek başına eksik gün, arıza, boş kod veya paralel istasyon yeni kurulum sayılmaz', () => {
+  const rows = [rec(1,'A'), rec(2,'-'), rec(3,'ARIZA'), rec(4,''), rec(5,'0'), rec(6,'A'),
+    rec(6,'A',{robot_no:'RK27'}), rec(7,'A',{robot_no:'RK27'}), rec(7,'A',{station:2}),
+    rec(8,'A',{robot_no:'OTOMASYON'}), rec(9,'A',{station:2})];
+  assert.deepEqual(reports(rows)[7].rows, []);
+});
+
+test('Kod sayısı, dönüş sayısı ve dahil üst gün sınırı ayrı hesaplanır', () => {
+  const rows = [rec(1,'A'),rec(2,'B'),rec(3,'A'),rec(4,'B'),rec(10,'A')];
+  const report = reports(rows)[7];
+  assert.equal(report.rows.length, 3);
+  assert.deepEqual(report.summary.rows[0], ['A',2,2,'10.03.2026','RK25 / 1']);
+  const short = repeatProduction(report.repeats, 2);
+  assert.equal(short.rows.length, 2);
+  assert.equal(short.summary.rows.length, 2);
+  assert.deepEqual(short.summary.rows.find(r => r[0] === 'A'), ['A',1,2,'03.03.2026','RK25 / 1']);
+  assert.deepEqual(repeatProduction(report.repeats, 1).rows, []);
+});
+
+test('Tam kod seçimi benzer kodları ayırır, yıl geçişi ve çelişkili gün doğru işlenir', () => {
+  const rows = [rec(1,'A',{record_date:'2025-12-31'}),rec(1,'A',{robot_no:'RK01', record_date:'2026-01-01'}),
+    rec(1,'A-1'),rec(2,'A-1',{robot_no:'RK01'}),rec(3,'A',{updated_at:'2026-03-04'}),rec(3,'B',{updated_at:'2026-03-05'})];
+  const result = productionReports(rows,'2026-01-01','2026-03-31','a',true)[7];
+  assert.deepEqual(result.rows, [['A','31.12.2025','01.01.2026',1,'RK25 / 1','RK01 / 1']]);
 });
